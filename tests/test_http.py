@@ -1,0 +1,104 @@
+from __future__ import annotations
+
+import json
+import shutil
+import tempfile
+import threading
+import unittest
+import urllib.request
+from dataclasses import replace
+from pathlib import Path
+
+from twelve.config import Settings
+from twelve.server import make_server
+
+
+class HttpTests(unittest.TestCase):
+    def setUp(self) -> None:
+        runtime = Path.cwd() / ".twelve"
+        runtime.mkdir(parents=True, exist_ok=True)
+        self.root = Path(tempfile.mkdtemp(prefix="twelve-http-", dir=runtime))
+        base = Settings()
+        self.settings = replace(
+            base,
+            project_root=self.root,
+            runtime_dir=self.root / ".twelve",
+            snapshot_dir=self.root / ".twelve" / "snapshots",
+            log_dir=self.root / ".twelve" / "logs",
+            sandbox_work=self.root / ".twelve" / "sandbox" / "work",
+            allowed_roots=(self.root,),
+            fs_roots=(self.root,),
+            host="127.0.0.1",
+            port=0,
+        )
+        self.settings.ensure_dirs()
+        (self.root / "hello.txt").write_text("hello", encoding="utf-8")
+        self.server, self.app = make_server(self.settings)
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread.start()
+        host, port = self.server.server_address[:2]
+        self.base = f"http://{host}:{port}"
+
+    def tearDown(self) -> None:
+        self.server.shutdown()
+        self.server.server_close()
+        self.thread.join(timeout=2)
+        shutil.rmtree(self.root, ignore_errors=True)
+
+    def _get(self, path: str) -> tuple[int, bytes, str]:
+        with urllib.request.urlopen(self.base + path, timeout=5) as response:
+            return response.status, response.read(), response.headers.get("content-type", "")
+
+    def _post(self, path: str, payload: dict) -> tuple[int, dict]:
+        request = urllib.request.Request(
+            self.base + path,
+            data=json.dumps(payload).encode("utf-8"),
+            headers={"content-type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(request, timeout=5) as response:
+            return response.status, json.loads(response.read().decode("utf-8"))
+
+    def test_static_and_status(self) -> None:
+        status, body, content_type = self._get("/")
+        self.assertEqual(status, 200)
+        self.assertIn(b"<canvas", body)
+        self.assertIn("text/html", content_type)
+        status, body, content_type = self._get("/static/app.js")
+        self.assertEqual(status, 200)
+        self.assertIn(b"KIND_COLORS", body)
+        self.assertIn("javascript", content_type)
+
+        status, body, content_type = self._get("/api/status")
+        self.assertEqual(status, 200)
+        payload = json.loads(body.decode("utf-8"))
+        self.assertTrue(payload["ok"])
+        self.assertIn("sandbox", payload)
+
+    def test_scan_and_action_over_http(self) -> None:
+        status, payload = self._post(
+            "/api/scan",
+            {
+                "include_proc": False,
+                "include_fs": True,
+                "roots": [str(self.root)],
+            },
+        )
+        self.assertEqual(status, 200)
+        self.assertTrue(payload["ok"])
+        self.assertGreaterEqual(payload["graph"]["stats"]["nodes"], 2)
+
+        status, payload = self._post(
+            "/api/action",
+            {
+                "action": "stat",
+                "target": str(self.root / "hello.txt"),
+            },
+        )
+        self.assertEqual(status, 200)
+        self.assertTrue(payload["ok"], payload)
+        self.assertEqual(payload["size"], 5)
+
+
+if __name__ == "__main__":
+    unittest.main()

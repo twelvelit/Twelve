@@ -1,0 +1,115 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Двенадцать — OS Graph</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <div class="logo">12</div>
+      <div>
+        <h1>Двенадцать</h1>
+        <p>Action-Only OS Engine · Phase 1</p>
+      </div>
+    </div>
+    <div class="pills" id="status-pills">
+      <span class="pill muted">connecting…</span>
+    </div>
+    <div class="top-actions">
+      <button id="scan-btn" class="primary">Scan OS</button>
+      <button id="snapshot-btn">Snapshot</button>
+    </div>
+  </header>
+
+  <main class="layout">
+    <aside class="panel left-panel">
+      <section class="block">
+        <div class="block-head">
+          <h2>Graph</h2>
+          <button id="fit-btn" class="ghost" title="Fit graph">Fit</button>
+        </div>
+        <input id="search-input" type="search" placeholder="Search label, path, pid…" autocomplete="off">
+        <div id="filters" class="filters"></div>
+      </section>
+
+      <section class="block">
+        <h2>Scan scope</h2>
+        <label class="filter"><input id="scan-proc" type="checkbox" checked> /proc processes</label>
+        <label class="filter"><input id="scan-fs" type="checkbox" checked> project files</label>
+        <label class="filter"><input id="scan-sys" type="checkbox"> /sys/class</label>
+      </section>
+
+      <section class="block">
+        <h2>Sandbox</h2>
+        <div id="sandbox-info" class="kv-list">
+          <span class="muted">loading…</span>
+        </div>
+      </section>
+
+      <section class="block">
+        <h2>Stats</h2>
+        <div id="stats" class="stats"></div>
+      </section>
+    </aside>
+
+    <section class="stage">
+      <canvas id="graph"></canvas>
+      <div class="hud" id="hud"></div>
+      <div class="legend" id="legend"></div>
+      <div class="empty" id="empty-state">
+        <div class="empty-card">
+          <div class="empty-icon">◈</div>
+          <h3>Граф пуст</h3>
+          <p>Нажми <b>Scan OS</b>, чтобы прочитать реальные процессы, сокеты, монтирования и файлы проекта.</p>
+        </div>
+      </div>
+    </section>
+
+    <aside class="panel right-panel">
+      <section class="block grow">
+        <h2>Selected node</h2>
+        <div id="node-details" class="node-details">
+          <span class="muted">Click a node in the graph.</span>
+        </div>
+      </section>
+
+      <section class="block">
+        <h2>Neighbors</h2>
+        <div id="neighbors" class="neighbors">
+          <span class="muted">—</span>
+        </div>
+      </section>
+
+      <section class="block">
+        <h2>Safe action</h2>
+        <div class="action-row">
+          <select id="action-kind">
+            <option value="stat">stat</option>
+            <option value="list">list</option>
+            <option value="read">read</option>
+            <option value="exec">exec</option>
+          </select>
+          <input id="action-target" type="text" value="/proc/self/status" spellcheck="false">
+          <button id="action-run" class="primary">Run</button>
+        </div>
+        <div class="chips">
+          <button class="chip" data-action="stat" data-target="/proc/self/status">stat /proc/self/status</button>
+          <button class="chip" data-action="list" data-target=".">list .</button>
+          <button class="chip" data-action="exec" data-target="uname -a">exec uname -a</button>
+        </div>
+        <pre id="action-output" class="output">// sandbox output</pre>
+      </section>
+    </aside>
+  </main>
+
+  <footer class="statusbar">
+    <span id="log-line">ready</span>
+    <span id="budget-line" class="muted"></span>
+  </footer>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

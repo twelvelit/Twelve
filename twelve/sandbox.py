@@ -1,0 +1,375 @@
+from __future__ import annotations
+
+import fnmatch
+import os
+import shlex
+import shutil
+import stat as stat_module
+import subprocess
+import time
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+from .config import Settings
+
+
+class SandboxError(Exception):
+    """Raised when an action violates the sandbox policy."""
+
+
+DENIED_READ_PATTERNS: tuple[str, ...] = (
+    "/proc/*/environ",
+    "/proc/*/mem",
+    "/proc/*/pagemap",
+    "/proc/kcore",
+    "/proc/kmsg",
+    "/proc/sysrq-trigger",
+    "/proc/sys/*",
+    "/sys/kernel/*",
+    "/sys/firmware/*",
+    "/dev/mem",
+    "/dev/kmem",
+    "/dev/port",
+)
+
+# Only read-only, small, deterministic commands are accepted for exec.
+ALLOWED_EXEC_COMMANDS: frozenset[str] = frozenset(
+    {
+        "cat",
+        "date",
+        "df",
+        "echo",
+        "free",
+        "head",
+        "id",
+        "ls",
+        "ps",
+        "pwd",
+        "stat",
+        "tail",
+        "uname",
+        "wc",
+        "whoami",
+    }
+)
+
+
+@dataclass(frozen=True)
+class SandboxStatus:
+    mode: str
+    kernel_sandbox: bool
+    bwrap: str | None
+    network: bool
+    allowed_roots: tuple[str, ...]
+    writable_root: str
+    max_read_bytes: int
+    exec_enabled: bool
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "mode": self.mode,
+            "kernel_sandbox": self.kernel_sandbox,
+            "bwrap": self.bwrap,
+            "network": self.network,
+            "allowed_roots": list(self.allowed_roots),
+            "writable_root": self.writable_root,
+            "max_read_bytes": self.max_read_bytes,
+            "exec_enabled": self.exec_enabled,
+        }
+
+
+class Sandbox:
+    """Policy sandbox + optional bwrap kernel sandbox.
+
+    The policy layer is intentionally boring: every path is resolved with
+    realpath, then checked against a read allow-list. This blocks symlink
+    escapes. Writes are only allowed below the dedicated scratch directory.
+
+    `exec` is a separate, much stronger boundary: it runs through bwrap in
+    unshared namespaces, with a read-only system and a writable /work.
+    """
+
+    def __init__(self, settings: Settings) -> None:
+        self.settings = settings
+        self.bwrap = shutil.which("bwrap")
+        self._allowed_roots = tuple(
+            Path(root).expanduser().resolve() for root in settings.allowed_roots
+        )
+        self._writable_root = settings.sandbox_work.expanduser().resolve()
+        settings.ensure_dirs()
+
+    def status(self) -> SandboxStatus:
+        return SandboxStatus(
+            mode="bwrap+policy" if self.bwrap else "policy-read-only",
+            kernel_sandbox=bool(self.bwrap),
+            bwrap=self.bwrap,
+            network=False,
+            allowed_roots=tuple(str(root) for root in self._allowed_roots),
+            writable_root=str(self._writable_root),
+            max_read_bytes=self.settings.max_read_bytes,
+            exec_enabled=bool(self.settings.enable_exec and self.bwrap),
+        )
+
+    def _real(self, path: str | os.PathLike[str]) -> Path:
+        raw = Path(path).expanduser()
+        if not raw.is_absolute():
+            raw = self.settings.project_root / raw
+        return Path(os.path.realpath(str(raw)))
+
+    def _is_under(self, path: Path, root: Path) -> bool:
+        try:
+            path.relative_to(root)
+            return True
+        except ValueError:
+            return False
+
+    def _check_read(self, path: Path) -> None:
+        text = str(path)
+        for pattern in DENIED_READ_PATTERNS:
+            if fnmatch.fnmatch(text, pattern):
+                raise SandboxError(f"denied by policy: {text}")
+        if not any(self._is_under(path, root) for root in self._allowed_roots):
+            raise SandboxError(f"outside allowed roots: {text}")
+
+    def _check_write(self, path: Path) -> None:
+        if not self._is_under(path, self._writable_root):
+            raise SandboxError(f"writes are only allowed under {self._writable_root}")
+        text = str(path)
+        for pattern in DENIED_READ_PATTERNS:
+            if fnmatch.fnmatch(text, pattern):
+                raise SandboxError(f"denied by policy: {text}")
+
+    def resolve_read(self, path: str | os.PathLike[str]) -> Path:
+        real = self._real(path)
+        self._check_read(real)
+        return real
+
+    def resolve_write(self, path: str | os.PathLike[str]) -> Path:
+        real = self._real(path)
+        self._check_write(real)
+        return real
+
+    def read_text(self, path: str | os.PathLike[str]) -> dict[str, Any]:
+        real = self.resolve_read(path)
+        if not real.exists():
+            raise SandboxError(f"not found: {path}")
+        if real.is_dir():
+            raise SandboxError(f"is a directory: {path}")
+        with real.open("rb") as handle:
+            data = handle.read(self.settings.max_read_bytes + 1)
+        truncated = len(data) > self.settings.max_read_bytes
+        if truncated:
+            data = data[: self.settings.max_read_bytes]
+        return {
+            "path": str(real),
+            "text": data.decode("utf-8", "replace"),
+            "truncated": truncated,
+            "bytes": len(data),
+        }
+
+    def stat_path(self, path: str | os.PathLike[str]) -> dict[str, Any]:
+        raw = Path(path).expanduser()
+        if not raw.is_absolute():
+            raw = self.settings.project_root / raw
+        real = self._real(raw)
+        self._check_read(real)
+        try:
+            info = os.lstat(raw)
+        except FileNotFoundError:
+            info = os.lstat(real)
+        is_symlink = stat_module.S_ISLNK(info.st_mode)
+        target = None
+        if is_symlink:
+            try:
+                target = os.readlink(raw)
+            except OSError:
+                target = None
+        return {
+            "path": str(real),
+            "requested_path": str(raw),
+            "mode": oct(stat_module.S_IMODE(info.st_mode)),
+            "type": _mode_type(info.st_mode),
+            "size": info.st_size,
+            "uid": info.st_uid,
+            "gid": info.st_gid,
+            "inode": info.st_ino,
+            "device": info.st_dev,
+            "nlink": info.st_nlink,
+            "mtime": info.st_mtime,
+            "is_symlink": is_symlink,
+            "symlink_target": target,
+        }
+
+    def list_dir(self, path: str | os.PathLike[str]) -> dict[str, Any]:
+        real = self.resolve_read(path)
+        if not real.is_dir():
+            raise SandboxError(f"not a directory: {path}")
+        entries: list[dict[str, Any]] = []
+        with os.scandir(real) as iterator:
+            for entry in iterator:
+                try:
+                    info = entry.stat(follow_symlinks=False)
+                except OSError:
+                    continue
+                is_symlink = stat_module.S_ISLNK(info.st_mode)
+                target = None
+                if is_symlink:
+                    try:
+                        target = os.readlink(entry.path)
+                    except OSError:
+                        target = None
+                entries.append(
+                    {
+                        "name": entry.name,
+                        "type": _mode_type(info.st_mode),
+                        "mode": oct(stat_module.S_IMODE(info.st_mode)),
+                        "size": info.st_size,
+                        "uid": info.st_uid,
+                        "gid": info.st_gid,
+                        "is_symlink": is_symlink,
+                        "symlink_target": target,
+                    }
+                )
+        entries.sort(key=lambda item: item["name"])
+        return {"path": str(real), "entries": entries, "count": len(entries)}
+
+    def run(self, action: str, target: str, modifier: dict[str, Any] | None = None) -> dict[str, Any]:
+        started = time.perf_counter()
+        action = (action or "").strip().lower()
+        if action == "read":
+            result = self.read_text(target)
+        elif action == "stat":
+            result = self.stat_path(target)
+        elif action == "list":
+            result = self.list_dir(target)
+        elif action == "exec":
+            result = self.exec_command(target)
+        else:
+            raise SandboxError(f"unknown action: {action}")
+        result["action"] = action
+        result["elapsed_ms"] = round((time.perf_counter() - started) * 1000, 3)
+        return result
+
+    def exec_command(self, command: str) -> dict[str, Any]:
+        if not self.settings.enable_exec:
+            raise SandboxError("exec is disabled by configuration")
+        if not self.bwrap:
+            raise SandboxError("exec requires bwrap, which is not installed")
+        try:
+            argv = shlex.split(command)
+        except ValueError as exc:
+            raise SandboxError(f"cannot parse command: {exc}") from exc
+        if not argv:
+            raise SandboxError("empty command")
+        program = os.path.basename(argv[0])
+        if program not in ALLOWED_EXEC_COMMANDS:
+            raise SandboxError(
+                f"command not allowed: {program!r}; allowed: {', '.join(sorted(ALLOWED_EXEC_COMMANDS))}"
+            )
+        if any("\x00" in arg for arg in argv):
+            raise SandboxError("NUL byte in command")
+
+        bwrap_argv = self._bwrap_argv(argv)
+        started = time.perf_counter()
+        try:
+            proc = subprocess.run(
+                bwrap_argv,
+                capture_output=True,
+                text=True,
+                timeout=self.settings.exec_timeout_seconds,
+                env={"PATH": "/usr/local/bin:/usr/bin:/bin", "LANG": "C.UTF-8"},
+            )
+        except subprocess.TimeoutExpired as exc:
+            return {
+                "argv": argv,
+                "returncode": None,
+                "stdout": (exc.stdout or "") if isinstance(exc.stdout, str) else "",
+                "stderr": (exc.stderr or "") if isinstance(exc.stderr, str) else "",
+                "timed_out": True,
+                "truncated": False,
+                "elapsed_ms": round((time.perf_counter() - started) * 1000, 3),
+            }
+        except OSError as exc:
+            raise SandboxError(f"cannot start sandbox: {exc}") from exc
+
+        stdout, out_truncated = _truncate(proc.stdout or "", self.settings.exec_max_output)
+        stderr, err_truncated = _truncate(proc.stderr or "", self.settings.exec_max_output)
+        return {
+            "argv": argv,
+            "returncode": proc.returncode,
+            "stdout": stdout,
+            "stderr": stderr,
+            "timed_out": False,
+            "truncated": out_truncated or err_truncated,
+            "elapsed_ms": round((time.perf_counter() - started) * 1000, 3),
+        }
+
+    def _bwrap_argv(self, argv: list[str]) -> list[str]:
+        assert self.bwrap
+        work = self.settings.sandbox_work
+        work.mkdir(parents=True, exist_ok=True)
+        args: list[str] = [
+            self.bwrap,
+            "--die-with-parent",
+            "--new-session",
+            "--unshare-all",
+            "--clearenv",
+            "--setenv",
+            "PATH",
+            "/usr/local/bin:/usr/bin:/bin",
+            "--setenv",
+            "HOME",
+            "/work",
+            "--setenv",
+            "LANG",
+            "C.UTF-8",
+            "--chdir",
+            "/work",
+            "--cap-drop",
+            "ALL",
+            "--proc",
+            "/proc",
+            "--dev",
+            "/dev",
+            "--tmpfs",
+            "/tmp",
+            "--bind",
+            str(work),
+            "/work",
+            "--ro-bind",
+            str(self.settings.project_root),
+            "/project",
+        ]
+        # Read-only system mounts needed by normal read-only tools.
+        for path in ("/usr", "/bin", "/sbin", "/lib", "/lib64", "/etc"):
+            if Path(path).exists():
+                args.extend(["--ro-bind-try", path, path])
+        args.append("--")
+        args.extend(argv)
+        return args
+
+
+def _mode_type(mode: int) -> str:
+    if stat_module.S_ISDIR(mode):
+        return "dir"
+    if stat_module.S_ISLNK(mode):
+        return "symlink"
+    if stat_module.S_ISREG(mode):
+        return "file"
+    if stat_module.S_ISSOCK(mode):
+        return "socket"
+    if stat_module.S_ISFIFO(mode):
+        return "fifo"
+    if stat_module.S_ISCHR(mode):
+        return "char"
+    if stat_module.S_ISBLK(mode):
+        return "block"
+    return "other"
+
+
+def _truncate(text: str, limit: int) -> tuple[str, bool]:
+    if len(text.encode("utf-8", "replace")) <= limit:
+        return text, False
+    encoded = text.encode("utf-8", "replace")[:limit]
+    return encoded.decode("utf-8", "replace"), True

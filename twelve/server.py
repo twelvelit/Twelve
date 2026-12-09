@@ -1,0 +1,326 @@
+from __future__ import annotations
+
+import json
+import mimetypes
+import threading
+from http import HTTPStatus
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Any
+from urllib.parse import parse_qs, unquote, urlparse
+
+from . import __version__
+from .actions import ActionExecutor
+from .builder import GraphBuilder
+from .config import Settings, settings as default_settings
+from .sandbox import Sandbox
+from .store import StateStore
+
+
+class TwelveApp:
+    def __init__(self, settings: Settings) -> None:
+        self.settings = settings
+        self.settings.ensure_dirs()
+        self.sandbox = Sandbox(settings)
+        self.store = StateStore(settings)
+        self.builder = GraphBuilder(settings)
+        self.actions = ActionExecutor(settings, self.sandbox)
+        self._scan_lock = threading.Lock()
+
+    def status(self) -> dict[str, Any]:
+        return {
+            "ok": True,
+            "version": __version__,
+            "graph": self.store.summary(),
+            "sandbox": self.sandbox.status().to_dict(),
+            "actions": self.actions.budget(),
+            "settings": {
+                "project_root": str(self.settings.project_root),
+                "allowed_roots": [str(root) for root in self.settings.allowed_roots],
+                "fs_roots": [str(root) for root in self.settings.fs_roots],
+                "max_graph_nodes": self.settings.max_graph_nodes,
+                "fs_max_depth": self.settings.fs_max_depth,
+                "fs_max_entries": self.settings.fs_max_entries,
+                "action_budget": self.settings.action_budget,
+            },
+        }
+
+    def scan(self, payload: dict[str, Any]) -> dict[str, Any]:
+        include_proc = bool(payload.get("include_proc", True))
+        include_fs = bool(payload.get("include_fs", True))
+        include_sys = bool(payload.get("include_sys", False))
+        max_depth = _clamp_int(payload.get("max_depth"), 0, 8, self.settings.fs_max_depth)
+        max_entries = _clamp_int(
+            payload.get("max_entries"), 1, 5000, self.settings.fs_max_entries
+        )
+        roots_payload = payload.get("roots")
+        roots = None
+        if roots_payload:
+            if isinstance(roots_payload, str):
+                roots_payload = [roots_payload]
+            if not isinstance(roots_payload, list):
+                raise ValueError("roots must be a list of paths")
+            if not all(isinstance(item, str) and item.strip() for item in roots_payload):
+                raise ValueError("roots must contain non-empty strings")
+            roots = self.builder.validate_roots(roots_payload)
+        if include_sys:
+            sys_root = Path("/sys/class")
+            if not sys_root.exists():
+                include_sys = False
+            else:
+                self.builder.validate_roots([sys_root])
+        with self._scan_lock:
+            graph = self.builder.build(
+                fs_roots=roots,
+                include_proc=include_proc,
+                include_fs=include_fs,
+                include_sys=include_sys,
+                max_depth=max_depth,
+                max_entries=max_entries,
+            )
+            self.store.set_graph(graph)
+            self.actions.reset_budget()
+        return self.status()
+
+    def graph(self, max_nodes: int | None = None) -> dict[str, Any]:
+        payload = self.store.current()
+        if max_nodes is None or max_nodes <= 0:
+            return payload
+        nodes = payload.get("nodes", [])
+        if len(nodes) <= max_nodes:
+            return payload
+        keep = nodes[:max_nodes]
+        keep_ids = {node["id"] for node in keep}
+        return {
+            **payload,
+            "nodes": keep,
+            "edges": [
+                edge
+                for edge in payload.get("edges", [])
+                if edge["src"] in keep_ids and edge["dst"] in keep_ids
+            ],
+            "truncated": True,
+            "max_nodes": max_nodes,
+        }
+
+    def node(self, node_id: str) -> dict[str, Any]:
+        graph = self.store.current_graph()
+        node = graph.get(node_id)
+        if node is None:
+            raise KeyError(node_id)
+        return {
+            "ok": True,
+            "node": node.to_dict(),
+            "neighbors": graph.neighbors(node_id),
+        }
+
+    def action(self, payload: dict[str, Any]) -> dict[str, Any]:
+        action = payload.get("action")
+        target = payload.get("target")
+        modifier = payload.get("modifier") or {}
+        if not isinstance(action, str) or not action.strip():
+            raise ValueError("action must be a non-empty string")
+        if not isinstance(target, str) or not target:
+            raise ValueError("target must be a non-empty string")
+        if not isinstance(modifier, dict):
+            raise ValueError("modifier must be an object")
+        return self.actions.execute(action, target, modifier)
+
+    def snapshot(self) -> dict[str, Any]:
+        return {"ok": True, "graph": self.store.snapshot()}
+
+    def snapshots(self) -> list[dict[str, Any]]:
+        return self.store.list_snapshots()
+
+    def load_snapshot(self, snapshot_id: str) -> dict[str, Any]:
+        return {"ok": True, "graph": self.store.load_snapshot(snapshot_id)}
+
+
+class TwelveHTTPServer(ThreadingHTTPServer):
+    daemon_threads = True
+    allow_reuse_address = True
+
+    def __init__(self, address: tuple[str, int], app: TwelveApp) -> None:
+        self.app = app
+        super().__init__(address, TwelveRequestHandler)
+
+
+class TwelveRequestHandler(BaseHTTPRequestHandler):
+    server_version = "Twelve/0.1"
+    protocol_version = "HTTP/1.1"
+
+    @property
+    def app(self) -> TwelveApp:
+        return self.server.app  # type: ignore[attr-defined]
+
+    def do_GET(self) -> None:  # noqa: N802
+        parsed = urlparse(self.path)
+        path = unquote(parsed.path)
+        query = parse_qs(parsed.query)
+        try:
+            if path == "/" or path == "/index.html":
+                self._serve_file(self.app.settings.web_dir / "index.html")
+                return
+            if path.startswith("/static/"):
+                relative = path[len("/static/") :]
+                self._serve_static(relative)
+                return
+            if path == "/api/status":
+                self._send_json(self.app.status())
+                return
+            if path == "/api/graph":
+                max_nodes = _query_int(query, "max_nodes", None)
+                self._send_json(self.app.graph(max_nodes=max_nodes))
+                return
+            if path.startswith("/api/node/"):
+                node_id = path[len("/api/node/") :]
+                self._send_json(self.app.node(node_id))
+                return
+            if path == "/api/snapshots":
+                self._send_json({"ok": True, "snapshots": self.app.snapshots()})
+                return
+            if path.startswith("/api/snapshots/"):
+                snapshot_id = path[len("/api/snapshots/") :]
+                self._send_json(self.app.load_snapshot(snapshot_id))
+                return
+            if path == "/api/log":
+                limit = _query_int(query, "limit", 50) or 50
+                self._send_json({"ok": True, "entries": self.app.actions.recent(limit)})
+                return
+            self._send_json({"ok": False, "error": "not found"}, HTTPStatus.NOT_FOUND)
+        except FileNotFoundError as exc:
+            self._send_json({"ok": False, "error": f"not found: {exc}"}, HTTPStatus.NOT_FOUND)
+        except PermissionError as exc:
+            self._send_json({"ok": False, "error": str(exc)}, HTTPStatus.FORBIDDEN)
+        except KeyError as exc:
+            self._send_json({"ok": False, "error": f"not found: {exc}"}, HTTPStatus.NOT_FOUND)
+        except Exception as exc:  # pragma: no cover - last-resort API guard
+            self._send_json(
+                {"ok": False, "error": f"{type(exc).__name__}: {exc}"},
+                HTTPStatus.INTERNAL_SERVER_ERROR,
+            )
+
+    def do_POST(self) -> None:  # noqa: N802
+        parsed = urlparse(self.path)
+        path = unquote(parsed.path)
+        try:
+            payload = self._read_json_body()
+            if path == "/api/scan":
+                self._send_json(self.app.scan(payload))
+                return
+            if path == "/api/snapshot":
+                self._send_json(self.app.snapshot())
+                return
+            if path == "/api/action":
+                self._send_json(self.app.action(payload))
+                return
+            self._send_json({"ok": False, "error": "not found"}, HTTPStatus.NOT_FOUND)
+        except ValueError as exc:
+            self._send_json({"ok": False, "error": str(exc)}, HTTPStatus.BAD_REQUEST)
+        except PermissionError as exc:
+            self._send_json({"ok": False, "error": str(exc)}, HTTPStatus.FORBIDDEN)
+        except FileNotFoundError as exc:
+            self._send_json({"ok": False, "error": f"not found: {exc}"}, HTTPStatus.NOT_FOUND)
+        except Exception as exc:  # pragma: no cover - last-resort API guard
+            self._send_json(
+                {"ok": False, "error": f"{type(exc).__name__}: {exc}"},
+                HTTPStatus.INTERNAL_SERVER_ERROR,
+            )
+
+    def _read_json_body(self) -> dict[str, Any]:
+        length_raw = self.headers.get("Content-Length", "0")
+        try:
+            length = int(length_raw)
+        except ValueError as exc:
+            raise ValueError("invalid Content-Length") from exc
+        if length > 1_048_576:
+            raise ValueError("request body too large")
+        raw = self.rfile.read(length) if length else b"{}"
+        if not raw.strip():
+            return {}
+        try:
+            payload = json.loads(raw.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+            raise ValueError(f"invalid JSON: {exc}") from exc
+        if not isinstance(payload, dict):
+            raise ValueError("JSON body must be an object")
+        return payload
+
+    def _serve_static(self, relative: str) -> None:
+        if not relative or relative.endswith("/"):
+            raise FileNotFoundError(relative)
+        web_root = self.app.settings.web_dir.resolve()
+        candidate = (web_root / relative).resolve()
+        try:
+            candidate.relative_to(web_root)
+        except ValueError as exc:
+            raise PermissionError("static path escapes web root") from exc
+        self._serve_file(candidate)
+
+    def _serve_file(self, path: Path) -> None:
+        if not path.exists() or not path.is_file():
+            raise FileNotFoundError(str(path))
+        content = path.read_bytes()
+        content_type = mimetypes.guess_type(str(path))[0] or "application/octet-stream"
+        self.send_response(HTTPStatus.OK)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(content)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(content)
+
+    def _send_json(self, payload: Any, status: HTTPStatus = HTTPStatus.OK) -> None:
+        body = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, fmt: str, *args: Any) -> None:
+        # Keep the console readable; the JSONL action log is the audit trail.
+        if args and str(args[0]).startswith("GET /api/"):
+            return
+        super().log_message(fmt, *args)
+
+
+def make_server(settings: Settings | None = None) -> tuple[TwelveHTTPServer, TwelveApp]:
+    settings = settings or default_settings
+    app = TwelveApp(settings)
+    server = TwelveHTTPServer((settings.host, settings.port), app)
+    return server, app
+
+
+def serve(settings: Settings | None = None) -> None:
+    settings = settings or default_settings
+    server, _ = make_server(settings)
+    host, port = server.server_address[:2]
+    print(f"Twelve UI: http://{host}:{port}")
+    print("Press Ctrl+C to stop.")
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        print("\nStopping.")
+    finally:
+        server.server_close()
+
+
+def _clamp_int(value: Any, minimum: int, maximum: int, default: int) -> int:
+    if value is None:
+        return default
+    try:
+        number = int(value)
+    except (TypeError, ValueError):
+        return default
+    return max(minimum, min(maximum, number))
+
+
+def _query_int(query: dict[str, list[str]], name: str, default: int | None) -> int | None:
+    values = query.get(name)
+    if not values:
+        return default
+    try:
+        return int(values[0])
+    except ValueError:
+        return default
