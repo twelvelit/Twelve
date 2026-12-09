@@ -19,6 +19,7 @@
     <nav class="view-tabs" aria-label="Views">
       <button class="view-tab active" data-view="os">OS Graph</button>
       <button class="view-tab" data-view="ai">AI Model</button>
+      <button class="view-tab" data-view="brain">Brain &amp; Evolution</button>
     </nav>
 
     <div class="pills" id="status-pills">
@@ -98,14 +99,20 @@
             <option value="list">list</option>
             <option value="read">read</option>
             <option value="exec">exec</option>
+            <option value="write">write</option>
           </select>
           <input id="action-target" type="text" value="/proc/self/status" spellcheck="false">
           <button id="action-run" class="primary">Run</button>
+        </div>
+        <div id="write-row" class="write-row" hidden>
+          <input id="action-content" type="text" value="twelve probe&#10;" placeholder="write content" spellcheck="false">
+          <label class="filter"><input id="action-append" type="checkbox"> append</label>
         </div>
         <div class="chips">
           <button class="chip" data-action="stat" data-target="/proc/self/status">stat /proc/self/status</button>
           <button class="chip" data-action="list" data-target=".">list .</button>
           <button class="chip" data-action="exec" data-target="uname -a">exec uname -a</button>
+          <button class="chip" data-action="write" data-target="ui-write.txt" data-content="hello from UI&#10;">write ui-write.txt</button>
         </div>
         <pre id="action-output" class="output">// sandbox output</pre>
       </section>
@@ -195,6 +202,90 @@
     </aside>
   </main>
 
+  <main id="brain-view" class="layout view is-hidden">
+    <aside class="panel left-panel">
+      <section class="block">
+        <div class="block-head">
+          <h2>Brain</h2>
+          <button id="brain-fit-btn" class="ghost" title="Fit brain graph">Fit</button>
+        </div>
+        <div id="brain-info" class="kv-list">
+          <span class="muted">loading…</span>
+        </div>
+      </section>
+
+      <section class="block">
+        <h2>Golden Base</h2>
+        <div id="brain-golden" class="golden-card">
+          <span class="muted">loading…</span>
+        </div>
+      </section>
+
+      <section class="block grow">
+        <div class="block-head">
+          <h2>Backups</h2>
+          <span id="brain-backup-count" class="muted small"></span>
+        </div>
+        <div class="backup-create">
+          <input id="brain-backup-label" type="text" value="Manual checkpoint" spellcheck="false">
+          <button id="brain-backup-btn" class="ghost">Backup</button>
+        </div>
+        <div id="brain-backups" class="backup-list">
+          <span class="muted">loading…</span>
+        </div>
+      </section>
+
+      <section class="block">
+        <h2>Input features</h2>
+        <div id="brain-features" class="feature-groups"></div>
+      </section>
+    </aside>
+
+    <section class="stage brain-stage">
+      <canvas id="brain-graph"></canvas>
+      <div class="hud" id="brain-hud"></div>
+      <div class="legend" id="brain-legend"></div>
+      <div class="empty" id="brain-empty">
+        <div class="empty-card">
+          <div class="empty-icon">◉</div>
+          <h3>Neural brain</h3>
+          <p>Фиксированный входной слой → изменяемые скрытые нейроны → 6 экспертных и 5 оракульных голов. Нажми на любой узел, чтобы увидеть его внутренности.</p>
+        </div>
+      </div>
+    </section>
+
+    <aside class="panel right-panel">
+      <section class="block">
+        <h2>Training &amp; evolution</h2>
+        <div class="brain-controls">
+          <label>epochs <input id="brain-epochs" type="number" min="1" max="200" value="12"></label>
+          <label>generations <input id="brain-generations" type="number" min="1" max="12" value="3"></label>
+          <label>population <input id="brain-population" type="number" min="1" max="8" value="4"></label>
+        </div>
+        <div class="analysis-buttons">
+          <button id="brain-train-btn" class="primary">Train</button>
+          <button id="brain-evolve-btn">Evolve</button>
+          <button id="brain-audit-btn" class="ghost">Blind audit</button>
+        </div>
+        <div id="brain-op-status" class="small muted">idle</div>
+      </section>
+
+      <section class="block">
+        <h2>Selected internals</h2>
+        <div id="brain-details" class="node-details">
+          <span class="muted">Click a neuron, head or feature group.</span>
+        </div>
+      </section>
+
+      <section class="block grow">
+        <h2>Action chain</h2>
+        <div id="brain-chain" class="event-chain">
+          <span class="muted">No events yet.</span>
+        </div>
+      </section>
+    </aside>
+  </main>
+
   <footer class="statusbar">
     <span id="log-line">ready</span>
     <span id="budget-line" class="muted"></span>
@@ -202,5 +293,6 @@
 
   <script src="/static/app.js"></script>
   <script src="/static/ai.js"></script>
+  <script src="/static/brain.js"></script>
 </body>
 </html>

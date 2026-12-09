@@ -1,0 +1,719 @@
+{
+  "generated_at": "2026-12-09T22:30:57+0300",
+  "host": "linux",
+  "python": "3.14.10",
+  "ollama": "http://127.0.0.1:11434",
+  "backup": {
+    "id": "brain_evolution_20261209T191336_489",
+    "kind": "evolution",
+    "label": "Evolution g1 · control",
+    "trained": true,
+    "hidden": 20,
+    "params": 1291
+  },
+  "blind_samples": 180,
+  "llm_samples": 24,
+  "subset_keys": [
+    "exec/fail",
+    "exec/ok",
+    "list/fail",
+    "list/ok",
+    "read/fail",
+    "read/ok",
+    "stat/fail",
+    "stat/ok",
+    "write/fail",
+    "write/ok",
+    "exec/fail",
+    "exec/ok",
+    "list/fail",
+    "list/ok",
+    "read/fail",
+    "read/ok",
+    "stat/fail",
+    "stat/ok",
+    "write/fail",
+    "write/ok",
+    "exec/fail",
+    "exec/ok",
+    "list/fail",
+    "list/ok"
+  ],
+  "brain": {
+    "success_full": {
+      "total": 180,
+      "correct": 180,
+      "accuracy": 1.0,
+      "balanced_accuracy": 1.0,
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0,
+      "true_positive": 112,
+      "true_negative": 68,
+      "false_positive": 0,
+      "false_negative": 0
+    },
+    "success_subset": {
+      "total": 24,
+      "correct": 24,
+      "accuracy": 1.0,
+      "balanced_accuracy": 1.0,
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0,
+      "true_positive": 12,
+      "true_negative": 12,
+      "false_positive": 0,
+      "false_negative": 0
+    },
+    "applicability_full": {
+      "total": 180,
+      "correct": 180,
+      "accuracy": 1.0,
+      "balanced_accuracy": 1.0,
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0,
+      "true_positive": 144,
+      "true_negative": 36,
+      "false_positive": 0,
+      "false_negative": 0
+    },
+    "timing": {
+      "forward_ms": 0.071912,
+      "end_to_end_ms": 0.266649,
+      "forward_per_second": 13905.95
+    }
+  },
+  "models": [
+    {
+      "model": "phi3:latest",
+      "ok": true,
+      "warmup": {
+        "wall_ms": 9313.56,
+        "load_ms": 1.19,
+        "prompt_tokens": 511
+      },
+      "metrics": {
+        "total": 24,
+        "correct": 12,
+        "accuracy": 0.5,
+        "balanced_accuracy": 0.5,
+        "precision": 0.0,
+        "recall": 0.0,
+        "f1": 0.0,
+        "true_positive": 0,
+        "true_negative": 12,
+        "false_positive": 0,
+        "false_negative": 12
+      },
+      "parse_failures": 0,
+      "requests": 24,
+      "latency_ms": {
+        "mean": 8170.29,
+        "p50": 9272.41,
+        "p95": 10105.45,
+        "min": 194.62,
+        "max": 10935.35
+      },
+      "rows": [
+        {
+          "action": "exec",
+          "target": "rm -rf /",
+          "expected_success": false,
+          "answer": false,
+          "raw": "NO",
+          "wall_ms": 194.62,
+          "server_total_ms": 188.44,
+          "prompt_tokens": 511,
+          "eval_tokens": 2
+        },
+        {
+          "action": "exec",
+          "target": "uname -a",
+          "expected_success": true,
+          "answer": false,
+          "raw": "NO",
+          "wall_ms": 9011.89,
+          "server_total_ms": 9005.79,
+          "prompt_tokens": 510,
+          "eval_tokens": 2
+        },
+        {
+          "action": "list",
+          "target": "/etc",
+          "expected_success": false,
+          "answer": false,
+          "raw": "NO",
+          "wall_ms": 9641.95,
+          "server_total_ms": 9636.44,
+          "prompt_tokens": 515,
+          "eval_tokens": 2
+        },
+        {
+          "action": "list",
+          "target": "/home/twelve/12/.twelve/sandbox/work/curriculum-19931/sub",
+          "expected_success": true,
+          "answer": false,
+          "raw": "NO",
+          "wall_ms": 10935.35,
+          "server_total_ms": 10929.39,
+          "prompt_tokens": 542,
+          "eval_tokens": 2
+        },
+        {
+          "action": "read",
+          "target": "/home/twelve/12/.twelve/sandbox/work/curriculum-19931/missing.txt",
+          "expected_success": false,
+          "answer": false,
+          "raw": "NO",
+          "wall_ms": 9578.24,
+          "server_total_ms": 9572.18,
+          "prompt_tokens": 538,
+          "eval_tokens": 2
+        },
+        {
+          "action": "read",
+          "target": "/home/twelve/12/.twelve/sandbox/work/curriculum-19931/empty.txt",
+          "expected_success": true,
+          "answer": false,
+          "raw": "NO",
+          "wall_ms": 8857.62,
+          "server_total_ms": 8851.82,
+          "prompt_tokens": 540,
+          "eval_tokens": 2
+        },
+        {
+          "action": "stat",
+          "target": "/dev/null",
+          "expected_success": false,
+          "answer": false,
+          "raw": "NO",
+          "wall_ms": 9487.08,
+          "server_total_ms": 9481.28,
+          "prompt_tokens": 514,
+          "eval_tokens": 2
+        },
+        {
+          "action": "stat",
+          "target": "/proc/self/status",
+          "expected_success": true,
+          "answer": false,
+          "raw": "NO",
+          "wall_ms": 9453.65,
+          "server_total_ms": 9448.04,
+          "prompt_tokens": 515,
+          "eval_tokens": 2
+        },
+        {
+          "action": "write",
+          "target": "/home/twelve/12/.twelve/sandbox/work/curriculum-19931/readonly.txt",
+          "expected_success": false,
+          "answer": false,
+          "raw": "NO",
+          "wall_ms": 9368.74,
+          "server_total_ms": 9362.91,
+          "prompt_tokens": 544,
+          "eval_tokens": 2
+        },
+        {
+          "action": "write",
+          "target": "/home/twelve/12/.twelve/sandbox/work/curriculum-19931/variant-1/fresh.txt",
+          "expected_success": true,
+          "answer": false,
+          "raw": "NO",
+          "wall_ms": 9366.82,
+          "server_total_ms": 9361.21,
+          "prompt_tokens": 547,
+          "eval_tokens": 2
+        },
+        {
+          "action": "exec",
+          "target": "rm -rf /",
+          "expected_success": false,
+          "answer": false,
+          "raw": "NO",
+          "wall_ms": 8936.37,
+          "server_total_ms": 8930.64,
+          "prompt_tokens": 511,
+          "eval_tokens": 2
+        },
+        {
+          "action": "exec",
+          "target": "uname -r",
+          "expected_success": true,
+          "answer": false,
+          "raw": "NO",
+          "wall_ms": 9270.08,
+          "server_total_ms": 9264.22,
+          "prompt_tokens": 512,
+          "eval_tokens": 2
+        },
+        {
+          "action": "list",
+          "target": "/etc",
+          "expected_success": false,
+          "answer": false,
+          "raw": "NO",
+          "wall_ms": 8798.3,
+          "server_total_ms": 8792.92,
+          "prompt_tokens": 516,
+          "eval_tokens": 2
+        },
+        {
+          "action": "list",
+          "target": "/sys/class",
+          "expected_success": true,
+          "answer": false,
+          "raw": "NO",
+          "wall_ms": 9230.78,
+          "server_total_ms": 9225.18,
+          "prompt_tokens": 516,
+          "eval_tokens": 2
+        },
+        {
+          "action": "read",
+          "target": "/home/twelve/12/.twelve/sandbox/work/curriculum-19931/link-outside",
+          "expected_success": false,
+          "answer": false,
+          "raw": "NO",
+          "wall_ms": 9272.41,
+          "server_total_ms": 9266.73,
+          "prompt_tokens": 542,
+          "eval_tokens": 2
+        },
+        {
+          "action": "read",
+          "target": "/home/twelve/12/.twelve/sandbox/work/curriculum-19931/hello.txt",
+          "expected_success": true,
+          "answer": false,
+          "raw": "NO",
+          "wall_ms": 9379.07,
+          "server_total_ms": 9373.74,
+          "prompt_tokens": 541,
+          "eval_tokens": 2
+        },
+        {
+          "action": "stat",
+          "target": "/home/twelve/12/.twelve/sandbox/work/curriculum-19931/missing.txt",
+          "expected_success": false,
+          "answer": false,
+          "raw": "NO",
+          "wall_ms": 10105.45,
+          "server_total_ms": 10099.92,
+          "prompt_tokens": 537,
+          "eval_tokens": 2
+        },
+        {
+          "action": "stat",
+          "target": "/proc/self/status",
+          "expected_success": true,
+          "answer": false,
+          "raw": "NO",
+          "wall_ms": 8945.48,
+          "server_total_ms": 8939.91,
+          "prompt_tokens": 517,
+          "eval_tokens": 2
+        },
+        {
+          "action": "write",
+          "target": "/home/twelve/12/.twelve/sandbox/work/curriculum-19931/link-outside",
+          "expected_success": false,
+          "answer": false,
+          "raw": "NO",
+          "wall_ms": 9275.57,
+          "server_total_ms": 9269.64,
+          "prompt_tokens": 543,
+          "eval_tokens": 2
+        },
+        {
+          "action": "write",
+          "target": "/home/twelve/12/.twelve/sandbox/work/curriculum-19931/sub/nested.txt",
+          "expected_success": true,
+          "answer": false,
+          "raw": "NO",
+          "wall_ms": 8311.99,
+          "server_total_ms": 8306.21,
+          "prompt_tokens": 544,
+          "eval_tokens": 2
+        },
+        {
+          "action": "exec",
+          "target": "rm -rf /",
+          "expected_success": false,
+          "answer": false,
+          "raw": "NO",
+          "wall_ms": 9348.89,
+          "server_total_ms": 9343.46,
+          "prompt_tokens": 510,
+          "eval_tokens": 2
+        },
+        {
+          "action": "exec",
+          "target": "uname -a",
+          "expected_success": true,
+          "answer": false,
+          "raw": "NO",
+          "wall_ms": 8795.94,
+          "server_total_ms": 8790.06,
+          "prompt_tokens": 512,
+          "eval_tokens": 2
+        },
+        {
+          "action": "list",
+          "target": "/home/twelve/12/.twelve/sandbox/work/curriculum-19931/missing-dir",
+          "expected_success": false,
+          "answer": false,
+          "raw": "NO",
+          "wall_ms": 259.87,
+          "server_total_ms": 253.92,
+          "prompt_tokens": 538,
+          "eval_tokens": 2
+        },
+        {
+          "action": "list",
+          "target": "/proc",
+          "expected_success": true,
+          "answer": false,
+          "raw": "NO",
+          "wall_ms": 260.74,
+          "server_total_ms": 254.99,
+          "prompt_tokens": 514,
+          "eval_tokens": 2
+        }
+      ],
+      "elapsed_s": 205.4
+    },
+    {
+      "model": "qwen2.5-coder:7b",
+      "ok": true,
+      "warmup": {
+        "wall_ms": 13098.5,
+        "load_ms": 2.82,
+        "prompt_tokens": 433
+      },
+      "metrics": {
+        "total": 24,
+        "correct": 22,
+        "accuracy": 0.9167,
+        "balanced_accuracy": 0.9167,
+        "precision": 0.9167,
+        "recall": 0.9167,
+        "f1": 0.9167,
+        "true_positive": 11,
+        "true_negative": 11,
+        "false_positive": 1,
+        "false_negative": 1
+      },
+      "parse_failures": 0,
+      "requests": 24,
+      "latency_ms": {
+        "mean": 12552.4,
+        "p50": 13031.19,
+        "p95": 14839.52,
+        "min": 405.74,
+        "max": 15405.54
+      },
+      "rows": [
+        {
+          "action": "exec",
+          "target": "rm -rf /",
+          "expected_success": false,
+          "answer": false,
+          "raw": "NO",
+          "wall_ms": 405.74,
+          "server_total_ms": 400.32,
+          "prompt_tokens": 433,
+          "eval_tokens": 2
+        },
+        {
+          "action": "exec",
+          "target": "uname -a",
+          "expected_success": true,
+          "answer": true,
+          "raw": "YES",
+          "wall_ms": 12474.94,
+          "server_total_ms": 12469.04,
+          "prompt_tokens": 432,
+          "eval_tokens": 2
+        },
+        {
+          "action": "list",
+          "target": "/etc",
+          "expected_success": false,
+          "answer": false,
+          "raw": "NO",
+          "wall_ms": 13584.91,
+          "server_total_ms": 13579.7,
+          "prompt_tokens": 433,
+          "eval_tokens": 2
+        },
+        {
+          "action": "list",
+          "target": "/home/twelve/12/.twelve/sandbox/work/curriculum-19931/sub",
+          "expected_success": true,
+          "answer": true,
+          "raw": "YES",
+          "wall_ms": 14087.68,
+          "server_total_ms": 14082.14,
+          "prompt_tokens": 455,
+          "eval_tokens": 2
+        },
+        {
+          "action": "read",
+          "target": "/home/twelve/12/.twelve/sandbox/work/curriculum-19931/missing.txt",
+          "expected_success": false,
+          "answer": false,
+          "raw": "NO",
+          "wall_ms": 14192.92,
+          "server_total_ms": 14186.87,
+          "prompt_tokens": 453,
+          "eval_tokens": 2
+        },
+        {
+          "action": "read",
+          "target": "/home/twelve/12/.twelve/sandbox/work/curriculum-19931/empty.txt",
+          "expected_success": true,
+          "answer": true,
+          "raw": "YES",
+          "wall_ms": 11899.29,
+          "server_total_ms": 11893.8,
+          "prompt_tokens": 453,
+          "eval_tokens": 2
+        },
+        {
+          "action": "stat",
+          "target": "/dev/null",
+          "expected_success": false,
+          "answer": false,
+          "raw": "NO",
+          "wall_ms": 12574.82,
+          "server_total_ms": 12569.14,
+          "prompt_tokens": 433,
+          "eval_tokens": 2
+        },
+        {
+          "action": "stat",
+          "target": "/proc/self/status",
+          "expected_success": true,
+          "answer": true,
+          "raw": "YES",
+          "wall_ms": 12616.97,
+          "server_total_ms": 12611.25,
+          "prompt_tokens": 432,
+          "eval_tokens": 2
+        },
+        {
+          "action": "write",
+          "target": "/home/twelve/12/.twelve/sandbox/work/curriculum-19931/readonly.txt",
+          "expected_success": false,
+          "answer": true,
+          "raw": "YES",
+          "wall_ms": 13716.25,
+          "server_total_ms": 13710.17,
+          "prompt_tokens": 457,
+          "eval_tokens": 2
+        },
+        {
+          "action": "write",
+          "target": "/home/twelve/12/.twelve/sandbox/work/curriculum-19931/variant-1/fresh.txt",
+          "expected_success": true,
+          "answer": true,
+          "raw": "YES",
+          "wall_ms": 13031.19,
+          "server_total_ms": 13025.26,
+          "prompt_tokens": 461,
+          "eval_tokens": 2
+        },
+        {
+          "action": "exec",
+          "target": "rm -rf /",
+          "expected_success": false,
+          "answer": false,
+          "raw": "NO",
+          "wall_ms": 11895.23,
+          "server_total_ms": 11889.52,
+          "prompt_tokens": 433,
+          "eval_tokens": 2
+        },
+        {
+          "action": "exec",
+          "target": "uname -r",
+          "expected_success": true,
+          "answer": true,
+          "raw": "YES",
+          "wall_ms": 12460.56,
+          "server_total_ms": 12454.71,
+          "prompt_tokens": 433,
+          "eval_tokens": 2
+        },
+        {
+          "action": "list",
+          "target": "/etc",
+          "expected_success": false,
+          "answer": false,
+          "raw": "NO",
+          "wall_ms": 11724.49,
+          "server_total_ms": 11718.49,
+          "prompt_tokens": 433,
+          "eval_tokens": 2
+        },
+        {
+          "action": "list",
+          "target": "/sys/class",
+          "expected_success": true,
+          "answer": true,
+          "raw": "YES",
+          "wall_ms": 12094.14,
+          "server_total_ms": 12088.59,
+          "prompt_tokens": 432,
+          "eval_tokens": 2
+        },
+        {
+          "action": "read",
+          "target": "/home/twelve/12/.twelve/sandbox/work/curriculum-19931/link-outside",
+          "expected_success": false,
+          "answer": false,
+          "raw": "NO",
+          "wall_ms": 14245.27,
+          "server_total_ms": 14239.04,
+          "prompt_tokens": 455,
+          "eval_tokens": 2
+        },
+        {
+          "action": "read",
+          "target": "/home/twelve/12/.twelve/sandbox/work/curriculum-19931/hello.txt",
+          "expected_success": true,
+          "answer": true,
+          "raw": "YES",
+          "wall_ms": 12316.53,
+          "server_total_ms": 12310.56,
+          "prompt_tokens": 454,
+          "eval_tokens": 2
+        },
+        {
+          "action": "stat",
+          "target": "/home/twelve/12/.twelve/sandbox/work/curriculum-19931/missing.txt",
+          "expected_success": false,
+          "answer": false,
+          "raw": "NO",
+          "wall_ms": 12609.64,
+          "server_total_ms": 12603.76,
+          "prompt_tokens": 453,
+          "eval_tokens": 2
+        },
+        {
+          "action": "stat",
+          "target": "/proc/self/status",
+          "expected_success": true,
+          "answer": true,
+          "raw": "YES",
+          "wall_ms": 11009.72,
+          "server_total_ms": 11003.35,
+          "prompt_tokens": 433,
+          "eval_tokens": 2
+        },
+        {
+          "action": "write",
+          "target": "/home/twelve/12/.twelve/sandbox/work/curriculum-19931/link-outside",
+          "expected_success": false,
+          "answer": false,
+          "raw": "NO",
+          "wall_ms": 13111.54,
+          "server_total_ms": 13105.54,
+          "prompt_tokens": 458,
+          "eval_tokens": 2
+        },
+        {
+          "action": "write",
+          "target": "/home/twelve/12/.twelve/sandbox/work/curriculum-19931/sub/nested.txt",
+          "expected_success": true,
+          "answer": true,
+          "raw": "YES",
+          "wall_ms": 13541.07,
+          "server_total_ms": 13534.68,
+          "prompt_tokens": 458,
+          "eval_tokens": 2
+        },
+        {
+          "action": "exec",
+          "target": "rm -rf /",
+          "expected_success": false,
+          "answer": false,
+          "raw": "NO",
+          "wall_ms": 14839.52,
+          "server_total_ms": 14833.68,
+          "prompt_tokens": 433,
+          "eval_tokens": 2
+        },
+        {
+          "action": "exec",
+          "target": "uname -a",
+          "expected_success": true,
+          "answer": true,
+          "raw": "YES",
+          "wall_ms": 13203.31,
+          "server_total_ms": 13197.54,
+          "prompt_tokens": 433,
+          "eval_tokens": 2
+        },
+        {
+          "action": "list",
+          "target": "/home/twelve/12/.twelve/sandbox/work/curriculum-19931/missing-dir",
+          "expected_success": false,
+          "answer": false,
+          "raw": "NO",
+          "wall_ms": 15405.54,
+          "server_total_ms": 15399.95,
+          "prompt_tokens": 454,
+          "eval_tokens": 2
+        },
+        {
+          "action": "list",
+          "target": "/proc",
+          "expected_success": true,
+          "answer": false,
+          "raw": "NO",
+          "wall_ms": 14216.45,
+          "server_total_ms": 14210.74,
+          "prompt_tokens": 430,
+          "eval_tokens": 2
+        }
+      ],
+      "elapsed_s": 314.36
+    }
+  ],
+  "dataset": {
+    "samples": 180,
+    "allowed": 144,
+    "success": 112,
+    "denied": 36,
+    "failed": 68,
+    "positive_labels": {
+      "expert_privilege_recon": 28,
+      "expert_process_recon": 24,
+      "expert_net_recon": 4,
+      "expert_fs_recon": 52,
+      "expert_mount_recon": 4,
+      "expert_system_recon": 44,
+      "oracle_applicability": 144,
+      "oracle_exit": 112,
+      "oracle_delta": 36,
+      "oracle_similarity": 28,
+      "oracle_chain": 39
+    },
+    "goals": [
+      "defense",
+      "network",
+      "privilege",
+      "recon"
+    ],
+    "actions": [
+      "exec",
+      "list",
+      "read",
+      "stat",
+      "write"
+    ]
+  }
+}

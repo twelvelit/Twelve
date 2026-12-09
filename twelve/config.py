@@ -44,6 +44,7 @@ class Settings:
     snapshot_dir: Path = field(default_factory=lambda: PROJECT_ROOT / ".twelve" / "snapshots")
     log_dir: Path = field(default_factory=lambda: PROJECT_ROOT / ".twelve" / "logs")
     sandbox_work: Path = field(default_factory=lambda: PROJECT_ROOT / ".twelve" / "sandbox" / "work")
+    brain_dir: Path = field(default_factory=lambda: PROJECT_ROOT / ".twelve" / "brain")
     web_dir: Path = field(default_factory=lambda: PROJECT_ROOT / "twelve" / "web")
 
     host: str = os.environ.get("TWELVE_HOST", "127.0.0.1")
@@ -64,6 +65,8 @@ class Settings:
     )
 
     max_read_bytes: int = _env_int("TWELVE_MAX_READ_BYTES", 1_048_576)
+    max_write_bytes: int = _env_int("TWELVE_MAX_WRITE_BYTES", 65_536)
+    brain_seed: int = _env_int("TWELVE_BRAIN_SEED", 12012)
     max_graph_nodes: int = _env_int("TWELVE_MAX_GRAPH_NODES", 2500)
     fs_max_depth: int = _env_int("TWELVE_FS_MAX_DEPTH", 4)
     fs_max_entries: int = _env_int("TWELVE_FS_MAX_ENTRIES", 1600)
@@ -79,6 +82,7 @@ class Settings:
             self.snapshot_dir,
             self.log_dir,
             self.sandbox_work,
+            self.brain_dir,
         ):
             path.mkdir(parents=True, exist_ok=True)
 

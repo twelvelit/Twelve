@@ -713,14 +713,20 @@
     }
   }
 
-  async function runAction(action, target) {
+  async function runAction(action, target, modifier = {}) {
     $("action-run").disabled = true;
     $("action-output").textContent = "running…";
+    if (action === "write") {
+      modifier = {
+        content: $("action-content")?.value ?? "",
+        append: Boolean($("action-append")?.checked),
+      };
+    }
     setLog(`${action} ${target}`);
     try {
       const result = await api("/api/action", {
         method: "POST",
-        body: JSON.stringify({ action, target }),
+        body: JSON.stringify({ action, target, modifier }),
       });
       $("action-output").textContent = JSON.stringify(result, null, 2);
       if (result.ok) setLog(`${action} ok · ${result.elapsed_ms ?? "?"} ms`, "good");
@@ -747,8 +753,11 @@
     $("action-kind").addEventListener("change", (event) => {
       const kind = event.target.value;
       const target = $("action-target");
+      $("write-row").hidden = kind !== "write";
       if (kind === "exec" && !target.value.includes(" ")) target.value = "uname -a";
       if (kind !== "exec" && target.value === "uname -a") target.value = "/proc/self/status";
+      if (kind === "write" && target.value === "/proc/self/status") target.value = "ui-write.txt";
+      if (kind !== "write" && target.value === "ui-write.txt") target.value = "/proc/self/status";
     });
 
     $("action-run").addEventListener("click", () => {
@@ -771,6 +780,8 @@
         const target = chip.dataset.target;
         $("action-kind").value = action;
         $("action-target").value = target;
+        $("write-row").hidden = action !== "write";
+        if (chip.dataset.content !== undefined) $("action-content").value = chip.dataset.content;
         runAction(action, target);
       });
     }

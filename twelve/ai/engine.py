@@ -6,6 +6,7 @@ import threading
 import time
 from typing import Any
 
+from ..brain.service import BrainService
 from ..config import Settings
 from ..model import Graph, Node
 from .base import AnalysisContext, Expert, Hypothesis, Oracle, json_safe
@@ -36,6 +37,7 @@ class ExpertSystem:
         self.oracles: list[Oracle] = default_oracles()
         self.consilium = Consilium(self.oracles)
         self.store = AIStore(settings)
+        self.brain = BrainService(settings, sandbox) if sandbox is not None else None
         self._lock = threading.RLock()
         if self.store.get() is None:
             self.store.save(self._registry_snapshot())
@@ -141,6 +143,7 @@ class ExpertSystem:
                     "priority": expert.priority,
                     "meta": {
                         "role": "expert",
+                        "brain_head": f"expert_{expert.id}",
                         **expert.metadata(),
                     },
                     "metrics": expert_metrics.get(expert.id) or _empty_expert_metrics(),
@@ -175,6 +178,7 @@ class ExpertSystem:
                     "priority": round(oracle.weight * 100),
                     "meta": {
                         "role": "oracle",
+                        "brain_head": oracle.id,
                         **oracle.metadata(),
                     },
                     "metrics": oracle_metrics.get(oracle.id)
@@ -224,6 +228,7 @@ class ExpertSystem:
             "experts": self.experts_metadata(),
             "oracles": self.oracles_metadata(),
             "consilium": snapshot.get("consilium") or {},
+            "brain": snapshot.get("brain") or {},
             "routing": snapshot.get("routing") or {},
             "stats": snapshot.get("stats") or {},
             "hypotheses": snapshot.get("hypotheses") or [],
@@ -251,6 +256,9 @@ class ExpertSystem:
             "oracles": len(self.oracles),
             "active_experts": (snapshot.get("routing") or {}).get("active") or [],
             "routing_hint": consilium.get("routing_hint") or {},
+            "brain": snapshot.get("brain") or (
+                self.brain.status() if self.brain is not None else {}
+            ),
         }
 
     def analyze(
@@ -298,7 +306,7 @@ class ExpertSystem:
                 )
                 continue
             for hypothesis in hypotheses:
-                if hypothesis.action.action not in {"read", "stat", "list", "exec"}:
+                if hypothesis.action.action not in {"read", "stat", "list", "exec", "write"}:
                     continue
                 if not hypothesis.action.target:
                     continue
@@ -316,6 +324,15 @@ class ExpertSystem:
         hypotheses.sort(key=lambda item: item.priority, reverse=True)
         hypotheses = hypotheses[: max(limit * 2, limit)]
         hypotheses, consilium_summary = self.consilium.evaluate(hypotheses, context)
+        if self.brain is not None:
+            for hypothesis in hypotheses:
+                try:
+                    hypothesis.neural = self.brain.predict_hypothesis(hypothesis, context)
+                except Exception as exc:  # neural support is advisory only
+                    hypothesis.neural = {
+                        "enabled": False,
+                        "error": f"{type(exc).__name__}: {exc}",
+                    }
         hypotheses.sort(
             key=lambda item: (
                 VERDICT_RANK.get(item.verdict, 9),
@@ -352,6 +369,7 @@ class ExpertSystem:
             "expert_metrics": expert_metrics,
             "hypotheses": [hypothesis.to_dict() for hypothesis in hypotheses],
             "consilium": consilium_summary,
+            "brain": self.brain.status() if self.brain is not None else {},
             "errors": errors,
             "stats": {
                 "experts": len(self.experts),

@@ -23,6 +23,7 @@ class SandboxTests(unittest.TestCase):
             snapshot_dir=self.root / ".twelve" / "snapshots",
             log_dir=self.root / ".twelve" / "logs",
             sandbox_work=self.root / ".twelve" / "sandbox" / "work",
+            brain_dir=self.root / ".twelve" / "brain",
             allowed_roots=(self.root,),
             fs_roots=(self.root,),
         )
@@ -54,6 +55,42 @@ class SandboxTests(unittest.TestCase):
             self.sandbox.resolve_write(self.root / "nope.txt")
         allowed = self.sandbox.resolve_write(self.settings.sandbox_work / "ok.txt")
         self.assertTrue(str(allowed).endswith("ok.txt"))
+
+    def test_write_creates_and_appends_in_scratch(self) -> None:
+        path = self.settings.sandbox_work / "notes.txt"
+        result = self.sandbox.write_text(path, {"content": "one\n"})
+        self.assertTrue(result["created"])
+        self.assertEqual(result["bytes"], 4)
+        result = self.sandbox.write_text(path, {"content": "two\n", "append": True})
+        self.assertFalse(result["created"])
+        self.assertEqual(path.read_text(encoding="utf-8"), "one\ntwo\n")
+
+    def test_write_relative_target_resolves_under_scratch(self) -> None:
+        result = self.sandbox.write_text("relative.txt", {"content": "rel\n"})
+        self.assertTrue(result["path"].startswith(str(self.settings.sandbox_work)))
+        self.assertTrue((self.settings.sandbox_work / "relative.txt").exists())
+
+    def test_write_is_size_limited(self) -> None:
+        self.settings.max_write_bytes = 3
+        path = self.settings.sandbox_work / "big.txt"
+        with self.assertRaises(SandboxError):
+            self.sandbox.write_text(path, {"content": "four"})
+        allowed, reason = self.sandbox.policy_check("write", str(path), {"content": "four"})
+        self.assertFalse(allowed, reason)
+
+    def test_write_policy_rejects_outside_and_bad_parent(self) -> None:
+        allowed, _ = self.sandbox.policy_check("write", str(self.root / "escape.txt"), {})
+        self.assertFalse(allowed)
+        allowed, reason = self.sandbox.policy_check(
+            "write",
+            str(self.settings.sandbox_work / "missing" / "file.txt"),
+            {},
+        )
+        self.assertTrue(allowed, reason)
+        with self.assertRaises(SandboxError):
+            self.sandbox.write_text(
+                self.settings.sandbox_work / "missing" / "file.txt", {"content": "x"}
+            )
 
     def test_read_truncation(self) -> None:
         path = self.root / "big.txt"

@@ -4,6 +4,7 @@
   const $ = (id) => document.getElementById(id);
   const canvas = $("ai-graph");
   const aiView = $("ai-view");
+  const brainView = $("brain-view");
   if (!canvas || !aiView) return;
   const ctx = canvas.getContext("2d");
 
@@ -52,6 +53,7 @@
     busy: false,
     loaded: false,
     view: "os",
+    brain: null,
   };
 
   function esc(value) {
@@ -118,10 +120,11 @@
   function setView(view) {
     const osView = $("os-view");
     if (!osView) return;
-    const target = view === "ai" ? "ai" : "os";
+    const target = view === "ai" ? "ai" : view === "brain" ? "brain" : "os";
     state.view = target;
     osView.classList.toggle("is-hidden", target !== "os");
     aiView.classList.toggle("is-hidden", target !== "ai");
+    if (brainView) brainView.classList.toggle("is-hidden", target !== "brain");
     for (const tab of document.querySelectorAll(".view-tab")) {
       tab.classList.toggle("active", tab.dataset.view === target);
     }
@@ -133,7 +136,10 @@
         resizeCanvas();
         fitGraph();
       });
+    } else if (target === "brain") {
+      window.twelveBrain?.activate?.();
     } else {
+      window.twelveBrain?.deactivate?.();
       window.dispatchEvent(new Event("resize"));
     }
   }
@@ -167,6 +173,11 @@
     const model = await api("/api/ai/model");
     state.model = model;
     state.loaded = true;
+    try {
+      state.brain = await api("/api/brain/model");
+    } catch (_) {
+      state.brain = null;
+    }
     setModuleGraph(model.module_graph || { nodes: [], edges: [] });
     renderModelInfo();
     renderExperts();
@@ -437,6 +448,7 @@
     }
     const consilium = hypothesis.consilium || {};
     const action = hypothesis.action || {};
+    const neural = hypothesis.neural || {};
     const applicable = consilium.applicable !== false;
     const oracleBlocks = Object.entries(hypothesis.oracles || {}).map(([oracleId, prediction]) => {
       const confidence = clamp(Number(prediction.confidence) || 0, 0, 1);
@@ -470,9 +482,20 @@
         <div class="feature"><span class="k">target</span><span class="v">${esc(action.target)}</span></div>
         <div class="feature"><span class="k">node</span><span class="v">${esc(action.target_node_id || "—")}</span></div>
         <div class="feature"><span class="k">kind</span><span class="v">${esc(hypothesis.target_kind)}</span></div>
+        ${action.modifier && action.modifier.content !== undefined ? `<div class="feature"><span class="k">content</span><span class="v">${esc(pretty(action.modifier.content, 160))}</span></div>` : ""}
       </div>
       <div class="small muted" style="margin-top:8px">${esc(hypothesis.summary || "")}</div>
       <div style="margin-top:6px">${(hypothesis.tags || []).map((tag) => `<span class="ai-tag">${esc(tag)}</span>`).join("")}</div>
+      ${neural.enabled || neural.expert_value != null ? `
+        <div class="neural-strip">
+          <span class="ai-tag">neural ${neural.enabled ? "live" : "untrained"}</span>
+          <span class="ai-tag">expert ${neural.expert_value == null ? "—" : Number(neural.expert_value).toFixed(3)}</span>
+          <span class="ai-tag">support ${Number(neural.support || 0).toFixed(3)}</span>
+          ${Object.entries(neural.oracles || {}).map(([head, value]) => `
+            <span class="ai-tag" title="${esc(head)}">${esc(shortOracle(head))} ${Number(value).toFixed(2)}</span>
+          `).join("")}
+        </div>
+      ` : ""}
       <div class="detail-actions">
         <button id="ai-run-primitive" class="primary" ${applicable ? "" : "disabled"}>
           ${applicable ? "Run primitive" : "Blocked by policy"}
@@ -487,7 +510,7 @@
     $("ai-run-primitive")?.addEventListener("click", async (event) => {
       const button = event.currentTarget;
       button.disabled = true;
-      await runPrimitive(action.action, action.target, $("ai-run-output"));
+      await runPrimitive(action.action, action.target, $("ai-run-output"), action.modifier || {});
       button.disabled = false;
     });
     $("ai-focus-node")?.addEventListener("click", () => {
@@ -500,12 +523,12 @@
     });
   }
 
-  async function runPrimitive(action, target, output) {
+  async function runPrimitive(action, target, output, modifier = {}) {
     output.textContent = "running…";
     try {
       const result = await api("/api/action", {
         method: "POST",
-        body: JSON.stringify({ action, target }),
+        body: JSON.stringify({ action, target, modifier }),
       });
       output.textContent = JSON.stringify(result, null, 2);
       setLog(`${action} ${target} · ${result.ok ? "ok" : "blocked"}`, result.ok ? "good" : "error");
@@ -544,6 +567,9 @@
     }
     const meta = node.meta || {};
     const metrics = node.metrics || {};
+    const brainHead = state.brain && meta.brain_head
+      ? (state.brain.heads || []).find((head) => head.id === meta.brain_head)
+      : null;
     const routing = (state.model?.routing?.table || []).find((row) => row.expert_id === meta.id);
     const metaRows = [
       ["kind", node.kind],
@@ -572,7 +598,26 @@
         `).join("")}
         ${metricRows}
       </div>
+      ${brainHead ? `
+        <div class="neural-head">
+          <div class="small muted">neural head · ${esc(brainHead.id)}</div>
+          <div class="feature-table">
+            <div class="feature"><span class="k">activation</span><span class="v">${Number(brainHead.activation || 0).toFixed(4)}</span></div>
+            <div class="feature"><span class="k">bias</span><span class="v">${Number(brainHead.bias || 0).toFixed(4)}</span></div>
+            <div class="feature"><span class="k">accuracy</span><span class="v">${Number((brainHead.metrics || {}).accuracy || 0).toFixed(3)}</span></div>
+            <div class="feature"><span class="k">blind</span><span class="v">${Number((brainHead.blind_metrics || {}).accuracy || 0).toFixed(3)}</span></div>
+          </div>
+          ${(brainHead.weights || []).slice(0, 5).map((row) => `
+            <div class="weight-row"><span>N${esc(row.index)}</span><div class="scorebar"><div class="fill" style="width:${Math.min(100, Math.abs(Number(row.weight) || 0) * 180).toFixed(1)}%"></div></div><span>${Number(row.weight || 0).toFixed(3)}</span></div>
+          `).join("")}
+          <button id="ai-open-brain" class="ghost small-btn">Open in Brain view</button>
+        </div>
+      ` : ""}
     `;
+    $("ai-open-brain")?.addEventListener("click", () => {
+      window.twelveBrain?.selectHead?.(brainHead.id);
+      document.querySelector('.view-tab[data-view="brain"]')?.click();
+    });
   }
 
   // ------------------------------------------------------------------ canvas
@@ -922,6 +967,12 @@
     if (window.twelve && window.twelve.getSelectedNode) {
       window.addEventListener("twelve:select", () => updateFocusInfo());
     }
+    window.addEventListener("twelve:brain-head", (event) => {
+      const head = event.detail?.head;
+      if (!head) return;
+      const node = state.nodes.find((item) => item.meta?.brain_head === head || item.id === head);
+      if (node) selectModule(node.id);
+    });
 
     $("ai-analyze-btn")?.addEventListener("click", analyze);
     $("ai-fit-btn")?.addEventListener("click", fitGraph);
@@ -1038,7 +1089,13 @@
     resizeCanvas();
     renderLegend();
     updateFocusInfo();
-    setView(window.location.hash === "#ai" ? "ai" : "os");
+    setView(
+      window.location.hash === "#ai"
+        ? "ai"
+        : window.location.hash === "#brain"
+          ? "brain"
+          : "os",
+    );
   }
 
   init();

@@ -279,6 +279,29 @@ class FilesystemExpert(Expert):
         ]
         for index, node in enumerate(candidates[:4]):
             result.extend(self._inspect(context, node, priority=68 - index * 6, include_read=index == 0))
+
+        sandbox = context.sandbox
+        if sandbox is not None:
+            scratch = getattr(getattr(sandbox, "settings", None), "sandbox_work", None)
+            if scratch is not None:
+                target = str(scratch / "fundamental-write.txt")
+                result.append(
+                    self.make_hypothesis(
+                        context,
+                        title="Write a fundamental probe file",
+                        summary=(
+                            "Create a bounded UTF-8 file in the writable scratch root. "
+                            "This is the primitive the neural world model learns first: "
+                            "path, parent, size and permission preconditions."
+                        ),
+                        action="write",
+                        target=target,
+                        target_node=None,
+                        tags=["write", "sandbox", "fundamental"],
+                        priority=52,
+                        modifier={"content": "twelve: fundamental write probe\n"},
+                    )
+                )
         return result
 
     def _inspect(

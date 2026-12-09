@@ -27,6 +27,7 @@ class AITests(unittest.TestCase):
             snapshot_dir=self.root / ".twelve" / "snapshots",
             log_dir=self.root / ".twelve" / "logs",
             sandbox_work=self.root / ".twelve" / "sandbox" / "work",
+            brain_dir=self.root / ".twelve" / "brain",
             allowed_roots=(self.root,),
             fs_roots=(self.root,),
         )

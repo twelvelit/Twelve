@@ -26,6 +26,7 @@ class HttpTests(unittest.TestCase):
             snapshot_dir=self.root / ".twelve" / "snapshots",
             log_dir=self.root / ".twelve" / "logs",
             sandbox_work=self.root / ".twelve" / "sandbox" / "work",
+            brain_dir=self.root / ".twelve" / "brain",
             allowed_roots=(self.root,),
             fs_roots=(self.root,),
             host="127.0.0.1",
@@ -99,6 +100,19 @@ class HttpTests(unittest.TestCase):
         self.assertTrue(payload["ok"], payload)
         self.assertEqual(payload["size"], 5)
 
+        status, payload = self._post(
+            "/api/action",
+            {
+                "action": "write",
+                "target": "http-note.txt",
+                "modifier": {"content": "hello write\n"},
+            },
+        )
+        self.assertEqual(status, 200)
+        self.assertTrue(payload["ok"], payload)
+        self.assertEqual(payload["bytes"], 12)
+        self.assertTrue((self.settings.sandbox_work / "http-note.txt").exists())
+
     def test_ai_endpoints(self) -> None:
         self._post(
             "/api/scan",
@@ -141,6 +155,62 @@ class HttpTests(unittest.TestCase):
         self.assertEqual(status, 200)
         model = json.loads(body.decode("utf-8"))
         self.assertTrue(model["graph_snapshot_id"].startswith("snap_"))
+
+    def test_brain_endpoints(self) -> None:
+        status, body, content_type = self._get("/api/brain/status")
+        self.assertEqual(status, 200)
+        self.assertIn("application/json", content_type)
+        brain = json.loads(body.decode("utf-8"))
+        self.assertTrue(brain["ok"])
+        self.assertEqual(brain["current_id"], "golden_base")
+        self.assertGreater(brain["topology"]["hidden"], 0)
+
+        status, body, _ = self._get("/api/brain/model")
+        self.assertEqual(status, 200)
+        model = json.loads(body.decode("utf-8"))
+        self.assertEqual(len(model["heads"]), 11)
+        self.assertGreater(len(model["neurons"]), 0)
+        self.assertGreater(len(model["input_groups"]), 0)
+        self.assertTrue(model["backups"])
+        self.assertIn("golden_base", {row["id"] for row in model["backups"]})
+
+        status, payload = self._post(
+            "/api/brain/train",
+            {"epochs": 1, "limit": 16, "seed": 3},
+        )
+        self.assertEqual(status, 200)
+        self.assertTrue(payload["ok"])
+        trained_id = payload["backup"]["id"]
+        self.assertNotEqual(trained_id, "golden_base")
+
+        status, payload = self._post(
+            "/api/brain/backup",
+            {"label": "HTTP checkpoint"},
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(payload["backup"]["kind"], "manual")
+
+        status, body, _ = self._get("/api/brain/backups")
+        self.assertEqual(status, 200)
+        backups = json.loads(body.decode("utf-8"))["backups"]
+        self.assertGreaterEqual(len(backups), 3)
+
+        status, payload = self._post(
+            "/api/brain/restore",
+            {"backup_id": "golden_base"},
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(payload["backup"]["id"], "golden_base")
+
+        status, payload = self._post("/api/brain/audit", {"limit": 16})
+        self.assertEqual(status, 200)
+        self.assertIn(payload["verdict"], {"pass", "fail"})
+        self.assertIn("criteria", payload)
+
+        status, body, content_type = self._get("/static/brain.js")
+        self.assertEqual(status, 200)
+        self.assertIn(b"twelveBrain", body)
+        self.assertIn("javascript", content_type)
 
 
 if __name__ == "__main__":

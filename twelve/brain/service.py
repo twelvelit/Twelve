@@ -1,0 +1,717 @@
+from __future__ import annotations
+
+import math
+import random
+import threading
+import time
+from typing import Any
+
+from ..config import Settings
+from ..sandbox import Sandbox
+from .dataset import Dataset, build_datasets
+from .features import FEATURE_GROUPS, FEATURE_NAMES, default_probe, extract_features
+from .network import (
+    EXPERT_HEAD_IDS,
+    HEAD_IDS,
+    HEAD_KIND,
+    HEAD_LABELS,
+    Brain,
+)
+from .store import GOLDEN_ID, BrainStore
+from .trainer import evaluate, train_network
+
+
+class BrainService:
+    """Training, inference, structural evolution and blind audit."""
+
+    def __init__(self, settings: Settings, sandbox: Sandbox) -> None:
+        self.settings = settings
+        self.sandbox = sandbox
+        self.store = BrainStore(settings)
+        self._lock = threading.RLock()
+        self._dataset_cache: dict[tuple[int, int | None], tuple[Dataset, Dataset, Dataset]] = {}
+
+    # ------------------------------------------------------------------ status
+    def status(self) -> dict[str, Any]:
+        current = self.store.current()
+        golden = self.store.golden()
+        metrics = current.get("metrics") or {}
+        return {
+            "current_id": current.get("id"),
+            "golden_id": golden.get("id", GOLDEN_ID),
+            "kind": current.get("kind"),
+            "label": current.get("label"),
+            "created_at": current.get("created_at"),
+            "trained": bool(metrics.get("trained")),
+            "efficiency": metrics.get("efficiency", 0.0),
+            "accuracy": metrics.get("accuracy", 0.0),
+            "blind_accuracy": metrics.get("blind_accuracy", 0.0),
+            "loss": metrics.get("loss", 0.0),
+            "calibration_error": metrics.get("calibration_error", 0.0),
+            "topology": current.get("topology") or {},
+            "training": bool(current.get("training")),
+            "mutations": len(current.get("mutations") or []),
+            "backups": len(self.store.list_backups()),
+            "events": len(self.store.events(200)),
+            "golden": {
+                "id": golden.get("id", GOLDEN_ID),
+                "efficiency": (golden.get("metrics") or {}).get("efficiency", 0.0),
+                "accuracy": (golden.get("metrics") or {}).get("accuracy", 0.0),
+                "blind_accuracy": (golden.get("metrics") or {}).get("blind_accuracy", 0.0),
+                "topology": golden.get("topology") or {},
+            },
+        }
+
+    # ------------------------------------------------------------------ model
+    def model(self) -> dict[str, Any]:
+        with self._lock:
+            current = self.store.current()
+            brain = Brain.from_dict(current)
+        probe = default_probe(self.settings)
+        hidden, outputs = brain.forward(probe)
+        metrics = current.get("metrics") or {}
+        per_head = metrics.get("per_head") or {}
+        blind_per_head = metrics.get("blind_per_head") or {}
+
+        neurons: list[dict[str, Any]] = []
+        for index in range(brain.hidden):
+            incoming = [
+                {
+                    "feature": FEATURE_NAMES[feature],
+                    "index": feature,
+                    "weight": round(brain.W1[index][feature], 6),
+                }
+                for feature in range(brain.input_dim)
+            ]
+            incoming.sort(key=lambda row: abs(row["weight"]), reverse=True)
+            outgoing = {
+                head: round(brain.W2[head_index][index], 6)
+                for head_index, head in enumerate(brain.head_ids)
+            }
+            neurons.append(
+                {
+                    "id": f"neuron_{index}",
+                    "index": index,
+                    "kind": "neuron",
+                    "label": f"N{index}",
+                    "bias": round(brain.b1[index], 6),
+                    "activation": round(hidden[index], 6),
+                    "incoming": incoming,
+                    "incoming_norm": round(
+                        math.sqrt(sum(value * value for value in brain.W1[index])), 6
+                    ),
+                    "outgoing": outgoing,
+                }
+            )
+
+        heads: list[dict[str, Any]] = []
+        for head_index, head in enumerate(brain.head_ids):
+            weights = [
+                {
+                    "neuron": f"neuron_{neuron}",
+                    "index": neuron,
+                    "weight": round(brain.W2[head_index][neuron], 6),
+                }
+                for neuron in range(brain.hidden)
+            ]
+            weights.sort(key=lambda row: abs(row["weight"]), reverse=True)
+            heads.append(
+                {
+                    "id": head,
+                    "kind": HEAD_KIND[head],
+                    "label": HEAD_LABELS[head],
+                    "module_id": head,
+                    "bias": round(brain.b2[head_index], 6),
+                    "activation": round(outputs[head], 6),
+                    "weights": weights,
+                    "metrics": per_head.get(head) or {},
+                    "blind_metrics": blind_per_head.get(head) or {},
+                }
+            )
+
+        groups = [
+            {
+                "id": group["id"],
+                "label": group["label"],
+                "description": group["description"],
+                "features": [
+                    {
+                        "name": FEATURE_NAMES[index],
+                        "value": round(probe[index], 6),
+                    }
+                    for index in group["indices"]
+                ],
+            }
+            for group in FEATURE_GROUPS
+        ]
+
+        last_event = next(
+            (
+                event
+                for event in self.store.events(50)
+                if event.get("type") in {"evolve", "train", "restore"}
+            ),
+            {},
+        )
+        return {
+            "ok": True,
+            "model_version": current.get("model_version"),
+            "current": current,
+            "status": self.status(),
+            "brain": {
+                "input_dim": brain.input_dim,
+                "hidden": brain.hidden,
+                "param_count": brain.parameter_count(),
+                "sparsity": brain.sparsity(),
+                "weight_norm": brain.weight_norm(),
+                "heads": list(brain.head_ids),
+            },
+            "probe": {
+                "label": "stat /proc/self/status · process · recon",
+                "values": [round(value, 6) for value in probe],
+                "hidden": [round(value, 6) for value in hidden],
+            },
+            "input_groups": groups,
+            "neurons": neurons,
+            "heads": heads,
+            "backups": self.store.list_backups(),
+            "events": self.store.events(80),
+            "last_event": last_event,
+            "last_mutations": (last_event.get("data") or {}).get("mutations") or [],
+        }
+
+    # ------------------------------------------------------------------ datasets
+    def _datasets(self, seed: int, limit: int | None) -> tuple[Dataset, Dataset, Dataset]:
+        key = (seed, limit)
+        with self._lock:
+            cached = self._dataset_cache.get(key)
+        if cached is None:
+            cached = build_datasets(self.settings, self.sandbox, seed=seed, limit=limit)
+            with self._lock:
+                self._dataset_cache[key] = cached
+        return cached
+
+    # ------------------------------------------------------------------ train
+    def train(
+        self,
+        *,
+        epochs: int = 30,
+        lr: float = 0.08,
+        seed: int = 12012,
+        limit: int | None = None,
+        label: str = "Training run",
+    ) -> dict[str, Any]:
+        epochs = max(1, min(200, int(epochs)))
+        lr = max(0.0005, min(0.5, float(lr)))
+        with self._lock:
+            train_set, val_set, blind_set = self._datasets(seed, limit)
+            before_payload = self.store.current()
+            before_brain = Brain.from_dict(before_payload)
+            before = _measure(before_brain, val_set, blind_set, trained=_is_trained(before_payload))
+            brain = before_brain.clone()
+            started = time.time()
+            training = train_network(
+                brain,
+                train_set,
+                val_set,
+                epochs=epochs,
+                lr=lr,
+                seed=seed,
+            )
+            after_val = evaluate(brain, val_set.samples)
+            after_blind = evaluate(brain, blind_set.samples)
+            metrics = _package_metrics(after_val, after_blind, trained=True)
+            payload = self.store.save_current(
+                brain,
+                metrics,
+                kind="training",
+                label=f"{label} · {epochs} epochs",
+                parent_id=before_payload.get("id"),
+                training={
+                    **training,
+                    "epochs": epochs,
+                    "lr": lr,
+                    "seed": seed,
+                    "elapsed_s": round(time.time() - started, 3),
+                    "dataset": train_set.stats,
+                    "blind_dataset": blind_set.stats,
+                },
+                provenance={"source": "sandbox curriculum", "seed": seed},
+            )
+            after = payload.get("metrics") or metrics
+            self.store.log_event(
+                "train",
+                f"trained {brain.hidden} neurons · efficiency {before.get('efficiency', 0.0)} → {after.get('efficiency', 0.0)}",
+                {
+                    "backup_id": payload.get("id"),
+                    "before": _compact(before),
+                    "after": _compact(after),
+                    "epochs": epochs,
+                    "history_tail": training.get("history", [])[-4:],
+                },
+            )
+            return {
+                "ok": True,
+                "backup": _summary(payload),
+                "before": before,
+                "after": after,
+                "metrics": metrics,
+                "training": training,
+                "dataset": train_set.stats,
+                "elapsed_s": round(time.time() - started, 3),
+            }
+
+    # ------------------------------------------------------------------ evolve
+    def evolve(
+        self,
+        *,
+        generations: int = 3,
+        population: int = 4,
+        structural: bool = True,
+        epochs_per_candidate: int = 6,
+        seed: int = 12012,
+        limit: int | None = None,
+    ) -> dict[str, Any]:
+        generations = max(1, min(12, int(generations)))
+        population = max(1, min(8, int(population)))
+        epochs_per_candidate = max(1, min(30, int(epochs_per_candidate)))
+        with self._lock:
+            train_set, val_set, blind_set = self._datasets(seed, limit)
+            start_payload = self.store.current()
+            current_brain = Brain.from_dict(start_payload)
+            current_metrics = _measure(
+                current_brain, val_set, blind_set, trained=_is_trained(start_payload)
+            )
+            current_id = start_payload.get("id")
+            chain: list[dict[str, Any]] = []
+            accepted = 0
+            rejected = 0
+            self.store.log_event(
+                "evolve_start",
+                f"evolution start · {generations} generations · population {population}",
+                {
+                    "generations": generations,
+                    "population": population,
+                    "structural": structural,
+                    "epochs_per_candidate": epochs_per_candidate,
+                    "start_id": current_id,
+                },
+            )
+
+            for generation in range(1, generations + 1):
+                candidates: list[dict[str, Any]] = []
+                candidates.append(
+                    self._candidate(
+                        "control",
+                        current_brain,
+                        train_set,
+                        val_set,
+                        seed=seed + generation * 101 + 1,
+                        epochs=epochs_per_candidate,
+                        mutations=[],
+                    )
+                )
+                if population >= 2:
+                    candidates.append(
+                        self._candidate(
+                            "weights",
+                            current_brain,
+                            train_set,
+                            val_set,
+                            seed=seed + generation * 101 + 2,
+                            epochs=epochs_per_candidate,
+                            mutation={
+                                "kind": "weights",
+                                "rate": 0.15,
+                                "sigma": 0.08,
+                            },
+                        )
+                    )
+                if population >= 3:
+                    candidates.append(
+                        self._candidate(
+                            "weights_strong",
+                            current_brain,
+                            train_set,
+                            val_set,
+                            seed=seed + generation * 101 + 3,
+                            epochs=epochs_per_candidate,
+                            mutation={
+                                "kind": "weights",
+                                "rate": 0.35,
+                                "sigma": 0.14,
+                            },
+                        )
+                    )
+                if structural and population >= 4:
+                    candidates.append(
+                        self._candidate(
+                            "add_neuron" if generation % 2 else "prune_neuron",
+                            current_brain,
+                            train_set,
+                            val_set,
+                            seed=seed + generation * 101 + 4,
+                            epochs=epochs_per_candidate,
+                            mutation={
+                                "kind": "add_neuron" if generation % 2 else "prune_neuron"
+                            },
+                        )
+                    )
+                if structural and population >= 5:
+                    candidates.append(
+                        self._candidate(
+                            "prune_connections",
+                            current_brain,
+                            train_set,
+                            val_set,
+                            seed=seed + generation * 101 + 5,
+                            epochs=epochs_per_candidate,
+                            mutation={"kind": "prune_connections", "rate": 0.06},
+                        )
+                    )
+
+                valid = [item for item in candidates if item["brain"] is not None]
+                if not valid:
+                    break
+                valid.sort(key=lambda item: item["val_accuracy"], reverse=True)
+                best = valid[0]
+                best_brain = best["brain"]
+                blind_metrics = evaluate(best_brain, blind_set.samples)
+                candidate_metrics = _package_metrics(
+                    best["val_metrics"], blind_metrics, trained=True
+                )
+                candidate_metrics["params"] = best_brain.parameter_count()
+                candidate_metrics["hidden"] = best_brain.hidden
+                best["blind_accuracy"] = candidate_metrics["blind_accuracy"]
+                best["efficiency"] = candidate_metrics["efficiency"]
+
+                current_eff = current_metrics.get("efficiency", 0.0)
+                candidate_eff = candidate_metrics.get("efficiency", 0.0)
+                current_params = current_payload_params(current_metrics)
+                candidate_params = best_brain.parameter_count()
+                improved = candidate_eff > current_eff + 0.001
+                compact = (
+                    candidate_eff >= current_eff - 0.001
+                    and candidate_params < current_params
+                    and "prune" in best["name"]
+                )
+                accept = bool(improved or compact)
+                for item in valid:
+                    item.pop("brain", None)
+                decision = "accepted" if accept else "rejected"
+                chain.append(
+                    {
+                        "generation": generation,
+                        "decision": decision,
+                        "winner": best["name"],
+                        "candidate_efficiency": candidate_eff,
+                        "current_efficiency": current_eff,
+                        "candidate_params": candidate_params,
+                        "current_params": current_params,
+                        "candidates": [
+                            {
+                                "name": item["name"],
+                                "val_accuracy": item["val_accuracy"],
+                                "val_loss": item["val_loss"],
+                                "params": item["params"],
+                                "hidden": item["hidden"],
+                                "mutations": item["mutations"],
+                            }
+                            for item in valid
+                        ],
+                    }
+                )
+                self.store.log_event(
+                    "evolve",
+                    f"generation {generation}: {decision} {best['name']} "
+                    f"({current_eff:.3f} → {candidate_eff:.3f})",
+                    {
+                        "generation": generation,
+                        "decision": decision,
+                        "winner": best["name"],
+                        "mutations": best["mutations"],
+                        "candidate": best,
+                        "current_efficiency": current_eff,
+                        "candidate_efficiency": candidate_eff,
+                    },
+                )
+                if accept:
+                    payload = self.store.save_current(
+                        best_brain,
+                        candidate_metrics,
+                        kind="evolution",
+                        label=f"Evolution g{generation} · {best['name']}",
+                        parent_id=current_id,
+                        training=best.get("training") or {},
+                        mutations=best["mutations"],
+                        provenance={
+                            "source": "population evolution",
+                            "generation": generation,
+                            "winner": best["name"],
+                            "seed": seed,
+                        },
+                    )
+                    current_id = payload.get("id")
+                    current_brain = best_brain
+                    current_metrics = candidate_metrics
+                    accepted += 1
+                else:
+                    rejected += 1
+
+            self.store.log_event(
+                "evolve_done",
+                f"evolution finished · {accepted} accepted / {rejected} rejected",
+                {"accepted": accepted, "rejected": rejected, "final_id": current_id},
+            )
+            return {
+                "ok": True,
+                "accepted": accepted,
+                "rejected": rejected,
+                "chain": chain,
+                "final_id": current_id,
+                "final_metrics": current_metrics,
+                "backup": _summary(self.store.current()),
+            }
+
+    def _candidate(
+        self,
+        name: str,
+        current_brain: Brain,
+        train_set: Dataset,
+        val_set: Dataset,
+        *,
+        seed: int,
+        epochs: int,
+        mutations: list[dict[str, Any]] | None = None,
+        mutation: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        brain = current_brain.clone()
+        applied: list[dict[str, Any]] = list(mutations or [])
+        if mutation:
+            rng = random.Random(seed)
+            kind = mutation.get("kind")
+            if kind == "weights":
+                applied.append(
+                    brain.mutate_weights(
+                        rng,
+                        rate=float(mutation.get("rate", 0.15)),
+                        sigma=float(mutation.get("sigma", 0.08)),
+                    )
+                )
+            elif kind == "add_neuron":
+                result = brain.add_neuron(rng)
+                if result:
+                    applied.append(result)
+            elif kind == "prune_neuron":
+                result = brain.prune_neuron(rng)
+                if result:
+                    applied.append(result)
+            elif kind == "prune_connections":
+                applied.append(
+                    brain.prune_connections(rng, rate=float(mutation.get("rate", 0.06)))
+                )
+        training = train_network(
+            brain,
+            train_set,
+            val_set,
+            epochs=epochs,
+            lr=0.08,
+            seed=seed,
+        )
+        val_metrics = evaluate(brain, val_set.samples)
+        return {
+            "name": name,
+            "brain": brain,
+            "mutations": applied,
+            "training": training,
+            "val_metrics": val_metrics,
+            "val_accuracy": val_metrics["accuracy"],
+            "val_loss": val_metrics["loss"],
+            "params": brain.parameter_count(),
+            "hidden": brain.hidden,
+        }
+
+    # ------------------------------------------------------------------ audit
+    def audit(self, *, seed: int = 12012, limit: int | None = None) -> dict[str, Any]:
+        with self._lock:
+            _, val_set, blind_set = self._datasets(seed, limit)
+            current_payload = self.store.current()
+            golden_payload = self.store.golden()
+            current_brain = Brain.from_dict(current_payload)
+            golden_brain = Brain.from_dict(golden_payload) if golden_payload else current_brain
+            current = _measure(
+                current_brain, val_set, blind_set, trained=_is_trained(current_payload)
+            )
+            golden = _measure(
+                golden_brain, val_set, blind_set, trained=_is_trained(golden_payload)
+            )
+            criteria = {
+                "blind_not_below_golden": current["blind_accuracy"]
+                >= golden["blind_accuracy"] - 0.03,
+                "applicability": current["applicability_accuracy"] >= 0.7,
+                "calibration": current["calibration_error"] <= 0.3,
+                "not_below_random": current["efficiency"] >= 0.45,
+            }
+            verdict = "pass" if all(criteria.values()) else "fail"
+            if golden_payload:
+                self.store.update_metrics(GOLDEN_ID, {**golden, "trained": False})
+            if current_payload.get("id") != GOLDEN_ID:
+                self.store.update_metrics(current_payload.get("id", ""), current)
+            self.store.log_event(
+                "audit",
+                f"blind audit {verdict.upper()} · efficiency {current['efficiency']} vs golden {golden['efficiency']}",
+                {
+                    "verdict": verdict,
+                    "criteria": criteria,
+                    "current": _compact(current),
+                    "golden": _compact(golden),
+                },
+            )
+            return {
+                "ok": True,
+                "verdict": verdict,
+                "criteria": criteria,
+                "current": current,
+                "golden": golden,
+                "blind_samples": len(blind_set.samples),
+            }
+
+    # ------------------------------------------------------------------ backups
+    def create_backup(self, label: str = "Manual backup") -> dict[str, Any]:
+        with self._lock:
+            payload = self.store.create_manual(
+                label or "Manual backup",
+                metrics=self.store.current().get("metrics"),
+            )
+            self.store.log_event(
+                "backup",
+                f"manual backup {payload.get('id')}",
+                {"backup_id": payload.get("id")},
+            )
+            return {"ok": True, "backup": _summary(payload)}
+
+    def restore(self, backup_id: str) -> dict[str, Any]:
+        with self._lock:
+            payload = self.store.restore(backup_id)
+            return {"ok": True, "backup": _summary(payload)}
+
+    # ------------------------------------------------------------------ inference
+    def predict_hypothesis(self, hypothesis: Any, context: Any) -> dict[str, Any]:
+        action = hypothesis.action.action
+        target = hypothesis.action.target
+        modifier = hypothesis.action.modifier or {}
+        features = extract_features(
+            action,
+            target,
+            modifier,
+            settings=self.settings,
+            target_kind=getattr(hypothesis, "target_kind", None),
+            goal=getattr(context, "goal", "recon"),
+        )
+        payload = self.store.current()
+        brain = Brain.from_dict(payload)
+        hidden, outputs = brain.forward(features)
+        expert_head = f"expert_{getattr(hypothesis, 'expert_id', '')}"
+        expert_value = outputs.get(expert_head)
+        oracle_values = {
+            head: round(outputs[head], 6)
+            for head in HEAD_IDS
+            if head.startswith("oracle_")
+        }
+        support = (
+            sum(oracle_values.values()) / len(oracle_values) if oracle_values else 0.0
+        )
+        return {
+            "enabled": _is_trained(payload),
+            "expert_head": expert_head if expert_value is not None else None,
+            "expert_value": round(expert_value, 6) if expert_value is not None else None,
+            "support": round(support, 6),
+            "oracles": oracle_values,
+            "hidden": [round(value, 6) for value in hidden],
+            "features": len(features),
+        }
+
+
+def _measure(
+    brain: Brain,
+    val_set: Dataset,
+    blind_set: Dataset,
+    *,
+    trained: bool,
+) -> dict[str, Any]:
+    val = evaluate(brain, val_set.samples)
+    blind = evaluate(brain, blind_set.samples)
+    metrics = _package_metrics(val, blind, trained=trained)
+    metrics["params"] = brain.parameter_count()
+    metrics["hidden"] = brain.hidden
+    return metrics
+
+
+def _package_metrics(
+    val: dict[str, Any],
+    blind: dict[str, Any],
+    *,
+    trained: bool,
+) -> dict[str, Any]:
+    val_loss = float(val.get("loss", 0.0))
+    blind_loss = float(blind.get("loss", 0.0))
+    efficiency = (
+        0.4 * float(val.get("accuracy", 0.0))
+        + 0.4 * float(blind.get("accuracy", 0.0))
+        + 0.1 * (1.0 - min(1.0, val_loss))
+        + 0.1 * (1.0 - min(1.0, blind_loss))
+    )
+    return {
+        "trained": trained,
+        "efficiency": round(efficiency, 4),
+        "accuracy": val.get("accuracy", 0.0),
+        "blind_accuracy": blind.get("accuracy", 0.0),
+        "loss": val.get("loss", 0.0),
+        "blind_loss": blind.get("loss", 0.0),
+        "applicability_accuracy": val.get("applicability_accuracy", 0.0),
+        "denied_accuracy": blind.get("denied_accuracy", 0.0),
+        "calibration_error": blind.get("calibration_error", 0.0),
+        "per_head": val.get("per_head", {}),
+        "blind_per_head": blind.get("per_head", {}),
+        "val_samples": val.get("samples", 0),
+        "blind_samples": blind.get("samples", 0),
+    }
+
+
+def _is_trained(payload: dict[str, Any]) -> bool:
+    metrics = payload.get("metrics") or {}
+    return bool(metrics.get("trained") or payload.get("training") or payload.get("mutations"))
+
+
+def _compact(metrics: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "efficiency": metrics.get("efficiency", 0.0),
+        "accuracy": metrics.get("accuracy", 0.0),
+        "blind_accuracy": metrics.get("blind_accuracy", 0.0),
+        "loss": metrics.get("loss", 0.0),
+        "calibration_error": metrics.get("calibration_error", 0.0),
+    }
+
+
+def _summary(payload: dict[str, Any]) -> dict[str, Any]:
+    metrics = payload.get("metrics") or {}
+    topology = payload.get("topology") or {}
+    return {
+        "id": payload.get("id"),
+        "kind": payload.get("kind"),
+        "label": payload.get("label"),
+        "created_at": payload.get("created_at"),
+        "parent_id": payload.get("parent_id"),
+        "efficiency": metrics.get("efficiency", 0.0),
+        "accuracy": metrics.get("accuracy", 0.0),
+        "blind_accuracy": metrics.get("blind_accuracy", 0.0),
+        "loss": metrics.get("loss", 0.0),
+        "hidden": topology.get("hidden", 0),
+        "params": topology.get("params", 0),
+        "mutations": payload.get("mutations") or [],
+        "trained": bool(metrics.get("trained")),
+    }
+
+
+def current_payload_params(metrics: dict[str, Any]) -> int:
+    return int((metrics.get("params") or 0))

@@ -20,7 +20,9 @@ class ApplicabilityOracle(Oracle):
     def predict(self, hypothesis: Hypothesis, context: AnalysisContext) -> OraclePrediction:
         action = hypothesis.action.action
         target = hypothesis.action.target
-        allowed, reason = _policy_check(action, target, context)
+        allowed, reason = _policy_check(
+            action, target, context, hypothesis.action.modifier
+        )
         return OraclePrediction(
             oracle_id=self.id,
             target=target,
@@ -43,7 +45,9 @@ class ExitCodeOracle(Oracle):
     def predict(self, hypothesis: Hypothesis, context: AnalysisContext) -> OraclePrediction:
         action = hypothesis.action.action
         target = hypothesis.action.target
-        allowed, reason = _policy_check(action, target, context)
+        allowed, reason = _policy_check(
+            action, target, context, hypothesis.action.modifier
+        )
         node = _target_node(hypothesis, context)
 
         if not allowed:
@@ -110,6 +114,16 @@ class GraphDeltaOracle(Oracle):
             }
             score = 0.62 if predicted else 0.45
             confidence = 0.64
+        elif action == "write":
+            delta = {
+                "changed": True,
+                "add_nodes": 1,
+                "add_edges": 1,
+                "remove_nodes": 0,
+                "note": "a file appears or changes inside the writable scratch root",
+            }
+            score = 0.7
+            confidence = 0.82
         elif action == "exec":
             delta = {
                 "changed": True,
@@ -201,6 +215,8 @@ class ChainOracle(Oracle):
         else:  # recon
             if hypothesis.action.action in {"stat", "read", "list"}:
                 value = 0.72
+            elif hypothesis.action.action == "write":
+                value = 0.6
             else:
                 value = 0.48
             if tags & {"suspicious-cmdline", "root", "suid", "world-writable", "listening", "external"}:
@@ -238,7 +254,19 @@ def _target_node(hypothesis: Hypothesis, context: AnalysisContext) -> Node | Non
     return None
 
 
-def _policy_check(action: str, target: str, context: AnalysisContext) -> tuple[bool, str]:
+def _policy_check(
+    action: str,
+    target: str,
+    context: AnalysisContext,
+    modifier: dict[str, Any] | None = None,
+) -> tuple[bool, str]:
+    sandbox = context.sandbox
+    if sandbox is not None and hasattr(sandbox, "policy_check"):
+        try:
+            return sandbox.policy_check(action, target, modifier)
+        except Exception as exc:  # a broken policy must never allow the action
+            return False, f"{type(exc).__name__}: {exc}"
+
     if action == "exec":
         try:
             argv = shlex.split(target)
@@ -249,13 +277,12 @@ def _policy_check(action: str, target: str, context: AnalysisContext) -> tuple[b
         program = argv[0].rsplit("/", 1)[-1]
         if program not in ALLOWED_EXEC_COMMANDS:
             return False, f"command not in allow-list: {program}"
-        sandbox = context.sandbox
-        if sandbox is not None:
-            if not getattr(sandbox.settings, "enable_exec", False):
-                return False, "exec is disabled by configuration"
-            if not getattr(sandbox, "bwrap", None):
-                return False, "bwrap is not installed"
         return True, f"allow-listed command with {len(argv)} argv element(s)"
+
+    if action == "write":
+        if not target:
+            return False, "empty target"
+        return True, "static fallback permits scratch writes; no policy object attached"
 
     if action not in {"read", "stat", "list"}:
         return False, f"unknown action: {action}"
@@ -264,7 +291,6 @@ def _policy_check(action: str, target: str, context: AnalysisContext) -> tuple[b
     for pattern in DENIED_READ_PATTERNS:
         if _fnmatch(target, pattern):
             return False, f"denied by policy: {target}"
-    sandbox = context.sandbox
     if sandbox is None:
         return True, "no policy object attached; static fallback permits the path"
     try:

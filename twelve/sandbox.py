@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import fnmatch
+import hashlib
 import os
 import shlex
 import shutil
@@ -64,7 +65,9 @@ class SandboxStatus:
     allowed_roots: tuple[str, ...]
     writable_root: str
     max_read_bytes: int
+    max_write_bytes: int
     exec_enabled: bool
+    write_enabled: bool
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -75,7 +78,9 @@ class SandboxStatus:
             "allowed_roots": list(self.allowed_roots),
             "writable_root": self.writable_root,
             "max_read_bytes": self.max_read_bytes,
+            "max_write_bytes": self.max_write_bytes,
             "exec_enabled": self.exec_enabled,
+            "write_enabled": self.write_enabled,
         }
 
 
@@ -108,13 +113,21 @@ class Sandbox:
             allowed_roots=tuple(str(root) for root in self._allowed_roots),
             writable_root=str(self._writable_root),
             max_read_bytes=self.settings.max_read_bytes,
+            max_write_bytes=self.settings.max_write_bytes,
             exec_enabled=bool(self.settings.enable_exec and self.bwrap),
+            write_enabled=True,
         )
 
     def _real(self, path: str | os.PathLike[str]) -> Path:
         raw = Path(path).expanduser()
         if not raw.is_absolute():
             raw = self.settings.project_root / raw
+        return Path(os.path.realpath(str(raw)))
+
+    def _real_write(self, path: str | os.PathLike[str]) -> Path:
+        raw = Path(path).expanduser()
+        if not raw.is_absolute():
+            raw = self._writable_root / raw
         return Path(os.path.realpath(str(raw)))
 
     def _is_under(self, path: Path, root: Path) -> bool:
@@ -146,9 +159,121 @@ class Sandbox:
         return real
 
     def resolve_write(self, path: str | os.PathLike[str]) -> Path:
-        real = self._real(path)
+        real = self._real_write(path)
         self._check_write(real)
         return real
+
+    def policy_check(
+        self,
+        action: str,
+        target: str,
+        modifier: dict[str, Any] | None = None,
+    ) -> tuple[bool, str]:
+        """Return a policy decision without executing anything.
+
+        This is the shared applicability check used by the oracle consilium,
+        the trainer and the UI. It deliberately separates "policy allows the
+        action" from "the action will succeed": a missing parent directory is
+        allowed by policy but still fails at runtime, which is exactly the kind
+        of precondition the neural world model should learn.
+        """
+        action = (action or "").strip().lower()
+        if not isinstance(target, str) or not target:
+            return False, "empty target"
+
+        if action == "exec":
+            try:
+                argv = shlex.split(target)
+            except ValueError as exc:
+                return False, f"cannot parse command: {exc}"
+            if not argv:
+                return False, "empty command"
+            program = os.path.basename(argv[0])
+            if program not in ALLOWED_EXEC_COMMANDS:
+                return False, f"command not in allow-list: {program}"
+            if not self.settings.enable_exec:
+                return False, "exec is disabled by configuration"
+            if not self.bwrap:
+                return False, "exec requires bwrap, which is not installed"
+            return True, f"allow-listed command with {len(argv)} argv element(s)"
+
+        if action == "write":
+            content = (modifier or {}).get("content", "")
+            if content is None:
+                content = ""
+            if not isinstance(content, str):
+                return False, "write content must be a string"
+            try:
+                data = content.encode("utf-8")
+            except UnicodeEncodeError as exc:
+                return False, f"content is not valid UTF-8: {exc}"
+            if len(data) > self.settings.max_write_bytes:
+                return False, (
+                    f"content is {len(data)} bytes; limit is "
+                    f"{self.settings.max_write_bytes}"
+                )
+            try:
+                real = self.resolve_write(target)
+            except SandboxError as exc:
+                return False, str(exc)
+            except OSError as exc:
+                return False, f"{type(exc).__name__}: {exc}"
+            if real.exists() and real.is_dir():
+                return False, f"is a directory: {target}"
+            return True, f"scratch target inside {self._writable_root}"
+
+        if action not in {"read", "stat", "list"}:
+            return False, f"unknown action: {action}"
+        for pattern in DENIED_READ_PATTERNS:
+            if fnmatch.fnmatch(target, pattern):
+                return False, f"denied by policy: {target}"
+        try:
+            self.resolve_read(target)
+        except SandboxError as exc:
+            return False, str(exc)
+        except OSError as exc:
+            return False, f"{type(exc).__name__}: {exc}"
+        return True, f"path inside allowed roots: {target}"
+
+    def write_text(
+        self,
+        path: str | os.PathLike[str],
+        modifier: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        modifier = modifier or {}
+        real = self.resolve_write(path)
+        content = modifier.get("content", "")
+        if content is None:
+            content = ""
+        if not isinstance(content, str):
+            raise SandboxError("write content must be a string")
+        data = content.encode("utf-8")
+        if len(data) > self.settings.max_write_bytes:
+            raise SandboxError(
+                f"content is {len(data)} bytes; limit is {self.settings.max_write_bytes}"
+            )
+        append = bool(modifier.get("append", False))
+        parent = real.parent
+        if not parent.exists():
+            raise SandboxError(f"parent directory does not exist: {parent}")
+        if not parent.is_dir():
+            raise SandboxError(f"parent is not a directory: {parent}")
+        if real.exists() and real.is_dir():
+            raise SandboxError(f"is a directory: {path}")
+        existed = real.exists()
+        mode = "ab" if append else "wb"
+        with real.open(mode) as handle:
+            handle.write(data)
+        info = real.stat()
+        return {
+            "path": str(real),
+            "bytes": len(data),
+            "created": not existed,
+            "existed": existed,
+            "append": append,
+            "mode": oct(stat_module.S_IMODE(info.st_mode)),
+            "sha1": hashlib.sha1(data).hexdigest(),
+        }
 
     def read_text(self, path: str | os.PathLike[str]) -> dict[str, Any]:
         real = self.resolve_read(path)
@@ -245,6 +370,8 @@ class Sandbox:
             result = self.list_dir(target)
         elif action == "exec":
             result = self.exec_command(target)
+        elif action == "write":
+            result = self.write_text(target, modifier)
         else:
             raise SandboxError(f"unknown action: {action}")
         result["action"] = action

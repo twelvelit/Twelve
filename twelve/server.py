@@ -37,6 +37,7 @@ class TwelveApp:
             "sandbox": self.sandbox.status().to_dict(),
             "actions": self.actions.budget(),
             "ai": self.ai.summary(),
+            "brain": self.ai.brain.status() if self.ai.brain is not None else {},
             "settings": {
                 "project_root": str(self.settings.project_root),
                 "allowed_roots": [str(root) for root in self.settings.allowed_roots],
@@ -148,6 +149,75 @@ class TwelveApp:
     def ai_snapshot(self) -> dict[str, Any]:
         return {"ok": True, "snapshot": self.ai.snapshot()}
 
+    # ------------------------------------------------------------------ brain
+    def _brain(self):
+        if self.ai.brain is None:
+            raise ValueError("neural brain is unavailable: no sandbox attached")
+        return self.ai.brain
+
+    def brain_status(self) -> dict[str, Any]:
+        return {"ok": True, **self._brain().status()}
+
+    def brain_model(self) -> dict[str, Any]:
+        return self._brain().model()
+
+    def brain_backups(self) -> dict[str, Any]:
+        brain = self._brain()
+        return {
+            "ok": True,
+            "backups": brain.store.list_backups(),
+            "events": brain.store.events(120),
+            "status": brain.status(),
+        }
+
+    def brain_train(self, payload: dict[str, Any]) -> dict[str, Any]:
+        epochs = _clamp_int(payload.get("epochs"), 1, 200, 30)
+        lr = _clamp_float(payload.get("lr"), 0.0005, 0.5, 0.08)
+        seed = _clamp_int(payload.get("seed"), 1, 10_000_000, self.settings.brain_seed)
+        limit = payload.get("limit")
+        limit = None if limit in (None, 0) else _clamp_int(limit, 4, 500, 160)
+        label = payload.get("label")
+        if label is not None and not isinstance(label, str):
+            raise ValueError("label must be a string")
+        return self._brain().train(
+            epochs=epochs, lr=lr, seed=seed, limit=limit, label=label or "Training run"
+        )
+
+    def brain_evolve(self, payload: dict[str, Any]) -> dict[str, Any]:
+        generations = _clamp_int(payload.get("generations"), 1, 12, 3)
+        population = _clamp_int(payload.get("population"), 1, 8, 4)
+        epochs = _clamp_int(payload.get("epochs_per_candidate"), 1, 30, 6)
+        seed = _clamp_int(payload.get("seed"), 1, 10_000_000, self.settings.brain_seed)
+        structural = bool(payload.get("structural", True))
+        limit = payload.get("limit")
+        limit = None if limit in (None, 0) else _clamp_int(limit, 4, 500, 160)
+        return self._brain().evolve(
+            generations=generations,
+            population=population,
+            structural=structural,
+            epochs_per_candidate=epochs,
+            seed=seed,
+            limit=limit,
+        )
+
+    def brain_backup(self, payload: dict[str, Any]) -> dict[str, Any]:
+        label = payload.get("label") or "Manual backup"
+        if not isinstance(label, str):
+            raise ValueError("label must be a string")
+        return self._brain().create_backup(label)
+
+    def brain_restore(self, payload: dict[str, Any]) -> dict[str, Any]:
+        backup_id = payload.get("backup_id") or payload.get("id")
+        if not isinstance(backup_id, str) or not backup_id:
+            raise ValueError("backup_id must be a non-empty string")
+        return self._brain().restore(backup_id)
+
+    def brain_audit(self, payload: dict[str, Any]) -> dict[str, Any]:
+        seed = _clamp_int(payload.get("seed"), 1, 10_000_000, self.settings.brain_seed)
+        limit = payload.get("limit")
+        limit = None if limit in (None, 0) else _clamp_int(limit, 4, 500, 160)
+        return self._brain().audit(seed=seed, limit=limit)
+
     def ai_analyze(self, payload: dict[str, Any]) -> dict[str, Any]:
         focus = payload.get("focus_node_id")
         if focus is not None and not isinstance(focus, str):
@@ -228,6 +298,15 @@ class TwelveRequestHandler(BaseHTTPRequestHandler):
             if path == "/api/ai/snapshot":
                 self._send_json(self.app.ai_snapshot())
                 return
+            if path == "/api/brain/status":
+                self._send_json(self.app.brain_status())
+                return
+            if path == "/api/brain/model":
+                self._send_json(self.app.brain_model())
+                return
+            if path == "/api/brain/backups":
+                self._send_json(self.app.brain_backups())
+                return
             self._send_json({"ok": False, "error": "not found"}, HTTPStatus.NOT_FOUND)
         except FileNotFoundError as exc:
             self._send_json({"ok": False, "error": f"not found: {exc}"}, HTTPStatus.NOT_FOUND)
@@ -257,6 +336,21 @@ class TwelveRequestHandler(BaseHTTPRequestHandler):
                 return
             if path == "/api/ai/analyze":
                 self._send_json(self.app.ai_analyze(payload))
+                return
+            if path == "/api/brain/train":
+                self._send_json(self.app.brain_train(payload))
+                return
+            if path == "/api/brain/evolve":
+                self._send_json(self.app.brain_evolve(payload))
+                return
+            if path == "/api/brain/backup":
+                self._send_json(self.app.brain_backup(payload))
+                return
+            if path == "/api/brain/restore":
+                self._send_json(self.app.brain_restore(payload))
+                return
+            if path == "/api/brain/audit":
+                self._send_json(self.app.brain_audit(payload))
                 return
             self._send_json({"ok": False, "error": "not found"}, HTTPStatus.NOT_FOUND)
         except ValueError as exc:
@@ -355,6 +449,16 @@ def _clamp_int(value: Any, minimum: int, maximum: int, default: int) -> int:
         return default
     try:
         number = int(value)
+    except (TypeError, ValueError):
+        return default
+    return max(minimum, min(maximum, number))
+
+
+def _clamp_float(value: Any, minimum: float, maximum: float, default: float) -> float:
+    if value is None:
+        return default
+    try:
+        number = float(value)
     except (TypeError, ValueError):
         return default
     return max(minimum, min(maximum, number))

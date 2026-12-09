@@ -113,6 +113,13 @@ def _summarize(result: dict[str, Any]) -> dict[str, Any]:
             "size": result.get("size"),
             "mode": result.get("mode"),
         }
+    if action == "write":
+        return {
+            "bytes": result.get("bytes"),
+            "created": result.get("created"),
+            "append": result.get("append"),
+            "sha1": result.get("sha1"),
+        }
     if action == "exec":
         return {
             "returncode": result.get("returncode"),

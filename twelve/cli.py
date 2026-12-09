@@ -7,6 +7,7 @@ from dataclasses import replace
 from typing import Sequence
 
 from .ai.engine import ExpertSystem
+from .brain.service import BrainService
 from .builder import GraphBuilder
 from .config import Settings, settings as default_settings
 from .sandbox import Sandbox, SandboxError
@@ -34,7 +35,7 @@ def build_parser() -> argparse.ArgumentParser:
     _add_scan_args(snap_parser)
 
     action_parser = sub.add_parser("action", help="run a sandboxed primitive")
-    action_parser.add_argument("action", choices=["read", "stat", "list", "exec"])
+    action_parser.add_argument("action", choices=["read", "stat", "list", "exec", "write"])
     action_parser.add_argument("target", help="path or allow-listed command")
     action_parser.add_argument("--modifier", default="{}", help="JSON object")
 
@@ -53,7 +54,44 @@ def build_parser() -> argparse.ArgumentParser:
     analyze_parser.add_argument("--max-hypotheses", type=int, default=12)
     analyze_parser.add_argument("--json", action="store_true", help="print full snapshot")
 
+    brain_status_parser = sub.add_parser("brain-status", help="print neural brain status and backups")
+    brain_status_parser.add_argument("--json", action="store_true", help="print machine-readable summary")
+
+    brain_train_parser = sub.add_parser("brain-train", help="train the neural brain on the sandbox curriculum")
+    brain_train_parser.add_argument("--epochs", type=int, default=30)
+    brain_train_parser.add_argument("--lr", type=float, default=0.08)
+    brain_train_parser.add_argument("--seed", type=int, default=default_settings.brain_seed)
+    brain_train_parser.add_argument("--limit", type=int, default=None)
+    brain_train_parser.add_argument("--label", default="CLI training run")
+    brain_train_parser.add_argument("--json", action="store_true")
+
+    brain_evolve_parser = sub.add_parser("brain-evolve", help="run weight + structural evolution")
+    brain_evolve_parser.add_argument("--generations", type=int, default=3)
+    brain_evolve_parser.add_argument("--population", type=int, default=4)
+    brain_evolve_parser.add_argument("--epochs-per-candidate", type=int, default=6)
+    brain_evolve_parser.add_argument("--seed", type=int, default=default_settings.brain_seed)
+    brain_evolve_parser.add_argument("--limit", type=int, default=None)
+    brain_evolve_parser.add_argument("--no-structural", action="store_true")
+    brain_evolve_parser.add_argument("--json", action="store_true")
+
+    brain_backup_parser = sub.add_parser("brain-backup", help="create an immutable manual backup")
+    brain_backup_parser.add_argument("--label", default="Manual backup")
+    brain_backup_parser.add_argument("--json", action="store_true")
+
+    brain_restore_parser = sub.add_parser("brain-restore", help="restore the current pointer to a backup")
+    brain_restore_parser.add_argument("backup_id")
+    brain_restore_parser.add_argument("--json", action="store_true")
+
+    brain_audit_parser = sub.add_parser("brain-audit", help="run the blind holdout protocol")
+    brain_audit_parser.add_argument("--seed", type=int, default=default_settings.brain_seed)
+    brain_audit_parser.add_argument("--limit", type=int, default=None)
+    brain_audit_parser.add_argument("--json", action="store_true")
+
     return parser
+
+
+def _brain(settings: Settings) -> BrainService:
+    return BrainService(settings, Sandbox(settings))
 
 
 def _add_scan_args(parser: argparse.ArgumentParser) -> None:
@@ -140,6 +178,106 @@ def main(argv: Sequence[str] | None = None) -> int:
                 print(f"experts: {summary['experts']}  oracles: {summary['oracles']}")
                 consilium = summary.get("consilium") or {}
                 print(f"hypotheses: {consilium.get('hypotheses', 0)}  agreement: {consilium.get('agreement', 0)}")
+            return 0
+
+        if args.command == "brain-status":
+            brain = _brain(settings)
+            payload = {
+                "status": brain.status(),
+                "backups": brain.store.list_backups(),
+                "events": brain.store.events(40),
+            }
+            if getattr(args, "json", False):
+                print(json.dumps(payload, ensure_ascii=False, indent=2))
+            else:
+                status = payload["status"]
+                print(f"current: {status['current_id']}  kind: {status['kind']}")
+                print(f"golden: {status['golden_id']}  efficiency: {status['golden']['efficiency']}")
+                print(
+                    f"efficiency: {status['efficiency']}  accuracy: {status['accuracy']}  "
+                    f"blind: {status['blind_accuracy']}  trained: {status['trained']}"
+                )
+                topology = status.get("topology") or {}
+                print(
+                    f"hidden: {topology.get('hidden', 0)}  params: {topology.get('params', 0)}  "
+                    f"sparsity: {topology.get('sparsity', 0)}"
+                )
+                print(f"backups: {len(payload['backups'])}")
+                for row in payload["backups"][:10]:
+                    print(
+                        f"  {'*' if row['current'] else ' '} {row['id']} "
+                        f"[{row['kind']}] eff={row['efficiency']} blind={row['blind_accuracy']} "
+                        f"{row['label']}"
+                    )
+            return 0
+
+        if args.command == "brain-train":
+            result = _brain(settings).train(
+                epochs=args.epochs,
+                lr=args.lr,
+                seed=args.seed,
+                limit=args.limit,
+                label=args.label,
+            )
+            if getattr(args, "json", False):
+                print(json.dumps(result, ensure_ascii=False, indent=2))
+            else:
+                before = result["before"]
+                after = result["after"]
+                print(f"backup: {result['backup']['id']}")
+                print(
+                    f"efficiency: {before['efficiency']} → {after['efficiency']}  "
+                    f"accuracy: {before['accuracy']} → {after['accuracy']}  "
+                    f"blind: {before['blind_accuracy']} → {after['blind_accuracy']}"
+                )
+                print(f"elapsed: {result['elapsed_s']}s  dataset: {result['dataset']['samples']} samples")
+            return 0
+
+        if args.command == "brain-evolve":
+            result = _brain(settings).evolve(
+                generations=args.generations,
+                population=args.population,
+                structural=not args.no_structural,
+                epochs_per_candidate=args.epochs_per_candidate,
+                seed=args.seed,
+                limit=args.limit,
+            )
+            if getattr(args, "json", False):
+                print(json.dumps(result, ensure_ascii=False, indent=2))
+            else:
+                print(f"accepted: {result['accepted']}  rejected: {result['rejected']}")
+                for row in result["chain"]:
+                    print(
+                        f"  g{row['generation']}: {row['decision']} {row['winner']} "
+                        f"({row['current_efficiency']} → {row['candidate_efficiency']}, "
+                        f"params {row['current_params']} → {row['candidate_params']})"
+                    )
+                print(f"final: {result['final_id']}")
+            return 0
+
+        if args.command == "brain-backup":
+            result = _brain(settings).create_backup(args.label)
+            print(json.dumps(result, ensure_ascii=False, indent=2))
+            return 0
+
+        if args.command == "brain-restore":
+            result = _brain(settings).restore(args.backup_id)
+            print(json.dumps(result, ensure_ascii=False, indent=2))
+            return 0
+
+        if args.command == "brain-audit":
+            result = _brain(settings).audit(seed=args.seed, limit=args.limit)
+            if getattr(args, "json", False):
+                print(json.dumps(result, ensure_ascii=False, indent=2))
+            else:
+                print(f"verdict: {result['verdict']}")
+                for name, passed in result["criteria"].items():
+                    print(f"  {'ok ' if passed else 'FAIL'} {name}")
+                print(
+                    f"current efficiency: {result['current']['efficiency']}  "
+                    f"golden: {result['golden']['efficiency']}"
+                )
+                print(f"blind samples: {result['blind_samples']}")
             return 0
 
         if args.command == "analyze":
