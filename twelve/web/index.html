@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Двенадцать — OS Graph</title>
+  <title>Двенадцать — OS Graph + AI Model</title>
   <link rel="stylesheet" href="/static/style.css">
 </head>
 <body>
@@ -15,16 +15,23 @@
         <p>Action-Only OS Engine · Phase 1</p>
       </div>
     </div>
+
+    <nav class="view-tabs" aria-label="Views">
+      <button class="view-tab active" data-view="os">OS Graph</button>
+      <button class="view-tab" data-view="ai">AI Model</button>
+    </nav>
+
     <div class="pills" id="status-pills">
       <span class="pill muted">connecting…</span>
     </div>
+
     <div class="top-actions">
       <button id="scan-btn" class="primary">Scan OS</button>
       <button id="snapshot-btn">Snapshot</button>
     </div>
   </header>
 
-  <main class="layout">
+  <main id="os-view" class="layout view">
     <aside class="panel left-panel">
       <section class="block">
         <div class="block-head">
@@ -105,11 +112,95 @@
     </aside>
   </main>
 
+  <main id="ai-view" class="layout view is-hidden">
+    <aside class="panel left-panel">
+      <section class="block">
+        <div class="block-head">
+          <h2>Model</h2>
+          <button id="ai-fit-btn" class="ghost" title="Fit model graph">Fit</button>
+        </div>
+        <div id="ai-model-info" class="kv-list">
+          <span class="muted">loading…</span>
+        </div>
+      </section>
+
+      <section class="block">
+        <h2>Experts</h2>
+        <div id="ai-experts" class="module-list"></div>
+      </section>
+
+      <section class="block">
+        <h2>Oracles</h2>
+        <div id="ai-oracles" class="module-list"></div>
+      </section>
+
+      <section class="block">
+        <h2>Consilium</h2>
+        <div id="ai-consilium" class="stats"></div>
+      </section>
+    </aside>
+
+    <section class="stage ai-stage">
+      <canvas id="ai-graph"></canvas>
+      <div class="hud" id="ai-hud"></div>
+      <div class="legend" id="ai-legend"></div>
+      <div class="empty" id="ai-empty">
+        <div class="empty-card">
+          <div class="empty-icon">◇</div>
+          <h3>AI model</h3>
+          <p>Эксперты и оракулы загружаются. Нажми <b>Analyze</b>, чтобы получить гипотезы и вердикты консилиума.</p>
+        </div>
+      </div>
+    </section>
+
+    <aside class="panel right-panel">
+      <section class="block">
+        <h2>Analysis</h2>
+        <div class="analysis-controls">
+          <select id="ai-goal">
+            <option value="recon">goal: recon</option>
+            <option value="privilege">goal: privilege</option>
+            <option value="network">goal: network</option>
+            <option value="defense">goal: defense</option>
+          </select>
+          <input id="ai-focus" type="text" placeholder="focus node id (optional)" spellcheck="false">
+          <div class="analysis-buttons">
+            <button id="ai-use-selected" class="ghost">Use OS selection</button>
+            <button id="ai-analyze-btn" class="primary">Analyze</button>
+          </div>
+        </div>
+        <div id="ai-focus-info" class="muted small">Global scan (no focus)</div>
+      </section>
+
+      <section class="block grow">
+        <h2>Hypotheses</h2>
+        <div id="ai-hypotheses" class="hypotheses">
+          <span class="muted">Run Analyze to generate hypotheses.</span>
+        </div>
+      </section>
+
+      <section class="block grow">
+        <h2>Hypothesis detail</h2>
+        <div id="ai-detail" class="ai-detail">
+          <span class="muted">Select a hypothesis.</span>
+        </div>
+      </section>
+
+      <section class="block">
+        <h2>Module details</h2>
+        <div id="ai-module-details" class="node-details">
+          <span class="muted">Click a module in the model graph.</span>
+        </div>
+      </section>
+    </aside>
+  </main>
+
   <footer class="statusbar">
     <span id="log-line">ready</span>
     <span id="budget-line" class="muted"></span>
   </footer>
 
   <script src="/static/app.js"></script>
+  <script src="/static/ai.js"></script>
 </body>
 </html>

@@ -11,6 +11,7 @@ from urllib.parse import parse_qs, unquote, urlparse
 
 from . import __version__
 from .actions import ActionExecutor
+from .ai.engine import ExpertSystem
 from .builder import GraphBuilder
 from .config import Settings, settings as default_settings
 from .sandbox import Sandbox
@@ -25,6 +26,7 @@ class TwelveApp:
         self.store = StateStore(settings)
         self.builder = GraphBuilder(settings)
         self.actions = ActionExecutor(settings, self.sandbox)
+        self.ai = ExpertSystem(settings, self.sandbox)
         self._scan_lock = threading.Lock()
 
     def status(self) -> dict[str, Any]:
@@ -34,6 +36,7 @@ class TwelveApp:
             "graph": self.store.summary(),
             "sandbox": self.sandbox.status().to_dict(),
             "actions": self.actions.budget(),
+            "ai": self.ai.summary(),
             "settings": {
                 "project_root": str(self.settings.project_root),
                 "allowed_roots": [str(root) for root in self.settings.allowed_roots],
@@ -135,6 +138,35 @@ class TwelveApp:
     def load_snapshot(self, snapshot_id: str) -> dict[str, Any]:
         return {"ok": True, "graph": self.store.load_snapshot(snapshot_id)}
 
+    # ------------------------------------------------------------------ AI layer
+    def ai_status(self) -> dict[str, Any]:
+        return {"ok": True, **self.ai.summary()}
+
+    def ai_model(self) -> dict[str, Any]:
+        return self.ai.model_payload()
+
+    def ai_snapshot(self) -> dict[str, Any]:
+        return {"ok": True, "snapshot": self.ai.snapshot()}
+
+    def ai_analyze(self, payload: dict[str, Any]) -> dict[str, Any]:
+        focus = payload.get("focus_node_id")
+        if focus is not None and not isinstance(focus, str):
+            raise ValueError("focus_node_id must be a string or null")
+        goal = payload.get("goal", "recon")
+        if not isinstance(goal, str):
+            raise ValueError("goal must be a string")
+        max_hypotheses = _clamp_int(payload.get("max_hypotheses"), 1, 48, 12)
+        graph = self.store.current_graph()
+        if not graph.nodes:
+            raise ValueError("graph is empty; run a scan before AI analysis")
+        snapshot = self.ai.analyze(
+            graph,
+            focus_node_id=focus or None,
+            goal=goal,
+            max_hypotheses=max_hypotheses,
+        )
+        return snapshot
+
 
 class TwelveHTTPServer(ThreadingHTTPServer):
     daemon_threads = True
@@ -187,6 +219,15 @@ class TwelveRequestHandler(BaseHTTPRequestHandler):
                 limit = _query_int(query, "limit", 50) or 50
                 self._send_json({"ok": True, "entries": self.app.actions.recent(limit)})
                 return
+            if path == "/api/ai/status":
+                self._send_json(self.app.ai_status())
+                return
+            if path == "/api/ai/model":
+                self._send_json(self.app.ai_model())
+                return
+            if path == "/api/ai/snapshot":
+                self._send_json(self.app.ai_snapshot())
+                return
             self._send_json({"ok": False, "error": "not found"}, HTTPStatus.NOT_FOUND)
         except FileNotFoundError as exc:
             self._send_json({"ok": False, "error": f"not found: {exc}"}, HTTPStatus.NOT_FOUND)
@@ -213,6 +254,9 @@ class TwelveRequestHandler(BaseHTTPRequestHandler):
                 return
             if path == "/api/action":
                 self._send_json(self.app.action(payload))
+                return
+            if path == "/api/ai/analyze":
+                self._send_json(self.app.ai_analyze(payload))
                 return
             self._send_json({"ok": False, "error": "not found"}, HTTPStatus.NOT_FOUND)
         except ValueError as exc:

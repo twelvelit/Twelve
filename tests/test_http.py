@@ -99,6 +99,49 @@ class HttpTests(unittest.TestCase):
         self.assertTrue(payload["ok"], payload)
         self.assertEqual(payload["size"], 5)
 
+    def test_ai_endpoints(self) -> None:
+        self._post(
+            "/api/scan",
+            {
+                "include_proc": False,
+                "include_fs": True,
+                "roots": [str(self.root)],
+            },
+        )
+        status, body, content_type = self._get("/api/ai/status")
+        self.assertEqual(status, 200)
+        self.assertIn("application/json", content_type)
+        payload = json.loads(body.decode("utf-8"))
+        self.assertTrue(payload["ok"])
+        self.assertEqual(payload["experts"], 6)
+        self.assertEqual(payload["oracles"], 5)
+
+        status, body, _ = self._get("/api/ai/model")
+        self.assertEqual(status, 200)
+        model = json.loads(body.decode("utf-8"))
+        self.assertEqual(model["module_graph"]["stats"]["experts"], 6)
+        self.assertIn("nodes", model["module_graph"])
+
+        status, payload = self._post(
+            "/api/ai/analyze",
+            {"goal": "recon", "max_hypotheses": 6},
+        )
+        self.assertEqual(status, 200)
+        self.assertTrue(payload["ok"])
+        self.assertGreater(payload["stats"]["hypotheses"], 0)
+        self.assertTrue(payload["hypotheses"])
+        self.assertTrue((self.root / ".twelve" / "ai" / "current.json").exists())
+
+        status, body, _ = self._get("/api/ai/snapshot")
+        self.assertEqual(status, 200)
+        snapshot = json.loads(body.decode("utf-8"))
+        self.assertTrue(snapshot["snapshot"]["ok"])
+
+        status, body, _ = self._get("/api/ai/model")
+        self.assertEqual(status, 200)
+        model = json.loads(body.decode("utf-8"))
+        self.assertTrue(model["graph_snapshot_id"].startswith("snap_"))
+
 
 if __name__ == "__main__":
     unittest.main()

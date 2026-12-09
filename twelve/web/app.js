@@ -305,6 +305,7 @@
     state.byId = new Map(state.nodes.map((node) => [node.id, node]));
     initializePositions();
     renderFilters();
+    renderPills();
     updateVisible();
     if (fit) fitGraph();
     $("empty-state").classList.toggle("hidden", state.nodes.length > 0);
@@ -644,6 +645,11 @@
     state.selectedId = nodeId;
     renderNodeDetails();
     requestDraw();
+    window.dispatchEvent(
+      new CustomEvent("twelve:select", {
+        detail: nodeId ? { id: nodeId, node: state.byId.get(nodeId) || null } : null,
+      }),
+    );
   }
 
   function renderNodeDetails() {
@@ -870,6 +876,24 @@
       }
     });
   }
+
+  window.twelve = {
+    getSelectedNode: () => (state.selectedId ? state.byId.get(state.selectedId) : null),
+    getSelectedNodeId: () => state.selectedId,
+    getStatus: () => state.status,
+    refreshStatus: loadStatus,
+    getGraphStats: () => state.graph.stats || {},
+    selectNode,
+    focusNodeById: (nodeId) => {
+      const node = state.byId.get(nodeId);
+      if (node) {
+        selectNode(node.id);
+        focusNode(node);
+        return true;
+      }
+      return false;
+    },
+  };
 
   async function init() {
     bindEvents();
