@@ -6,17 +6,18 @@ import threading
 import time
 from typing import Any
 
+from ..architecture import active_modules
 from ..brain.service import BrainService
 from ..config import Settings
 from ..model import Graph, Node
-from .base import AnalysisContext, Expert, Hypothesis, Oracle, json_safe
+from .base import ALLOWED_ACTIONS, AnalysisContext, Expert, Hypothesis, Oracle, json_safe
 from .consilium import Consilium
 from .experts import default_experts, explain_route
 from .oracles import default_oracles
 from .store import AIStore
 
 
-MODEL_VERSION = "static-0.2"
+MODEL_VERSION = "static-0.3"
 VALID_GOALS = {"recon", "privilege", "network", "defense"}
 VERDICT_RANK = {"recommend": 0, "inspect": 1, "low_value": 2, "reject": 3}
 
@@ -39,11 +40,42 @@ class ExpertSystem:
         self.store = AIStore(settings)
         self.brain = BrainService(settings, sandbox) if sandbox is not None else None
         self._lock = threading.RLock()
+        self._registry_signature: tuple[str, ...] | None = None
+        self._refresh_registry(force=True)
         if self.store.get() is None:
             self.store.save(self._registry_snapshot())
 
     # ------------------------------------------------------------------ registry
+    def _current_module_ids(self) -> set[str]:
+        if self.brain is None:
+            return set()
+        try:
+            payload = self.brain.store.current()
+        except Exception:
+            return set()
+        topology = payload.get("topology") or {}
+        weights = payload.get("weights") or {}
+        heads = topology.get("heads") or weights.get("heads") or []
+        return {spec.id for spec in active_modules(heads)}
+
+    def _refresh_registry(self, *, force: bool = False) -> None:
+        """Synchronise static modules with the current neural architecture.
+
+        A restored Golden Base snapshot therefore drops architectural modules
+        immediately; an accepted architecture evolution activates them without
+        restarting the process.
+        """
+        module_ids = self._current_module_ids()
+        signature = tuple(sorted(module_ids))
+        if not force and signature == self._registry_signature:
+            return
+        self._registry_signature = signature
+        self.experts = default_experts(module_ids)
+        self.oracles = default_oracles(module_ids)
+        self.consilium = Consilium(self.oracles)
+
     def experts_metadata(self) -> list[dict[str, Any]]:
+        self._refresh_registry()
         snapshot = self.store.get() or {}
         metrics = snapshot.get("expert_metrics") or {}
         routing = snapshot.get("routing") or {}
@@ -62,6 +94,7 @@ class ExpertSystem:
         return result
 
     def oracles_metadata(self) -> list[dict[str, Any]]:
+        self._refresh_registry()
         snapshot = self.store.get() or {}
         summary = (snapshot.get("consilium") or {})
         metrics = summary.get("oracles") or {}
@@ -78,6 +111,7 @@ class ExpertSystem:
         return result
 
     def module_graph(self, snapshot: dict[str, Any] | None = None) -> dict[str, Any]:
+        self._refresh_registry()
         if snapshot is None:
             snapshot = self.store.get() or {}
         expert_metrics = snapshot.get("expert_metrics") or {}
@@ -215,6 +249,7 @@ class ExpertSystem:
         }
 
     def model_payload(self) -> dict[str, Any]:
+        self._refresh_registry()
         snapshot = self.store.get() or {}
         return {
             "ok": True,
@@ -237,9 +272,11 @@ class ExpertSystem:
 
     # ------------------------------------------------------------------ snapshot
     def snapshot(self) -> dict[str, Any]:
+        self._refresh_registry()
         return self.store.get() or self._registry_snapshot()
 
     def summary(self) -> dict[str, Any]:
+        self._refresh_registry()
         snapshot = self.snapshot()
         consilium = snapshot.get("consilium") or {}
         return {
@@ -269,6 +306,7 @@ class ExpertSystem:
         goal: str = "recon",
         max_hypotheses: int = 12,
     ) -> dict[str, Any]:
+        self._refresh_registry()
         goal = (goal or "recon").strip().lower()
         if goal not in VALID_GOALS:
             goal = "recon"
@@ -306,7 +344,7 @@ class ExpertSystem:
                 )
                 continue
             for hypothesis in hypotheses:
-                if hypothesis.action.action not in {"read", "stat", "list", "exec", "write"}:
+                if hypothesis.action.action not in ALLOWED_ACTIONS:
                     continue
                 if not hypothesis.action.target:
                     continue

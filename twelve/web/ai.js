@@ -959,6 +959,39 @@
     }
   }
 
+  async function runAgent() {
+    if (state.busy) return;
+    state.busy = true;
+    const button = $("agent-run-btn");
+    if (button) button.disabled = true;
+    const goal = $("agent-goal")?.value || "recon";
+    const maxSteps = Math.max(1, Math.min(12, Number($("agent-steps")?.value || 5)));
+    const focus = $("ai-focus")?.value.trim() || null;
+    const output = $("agent-output");
+    if (output) output.textContent = "running bounded agent…";
+    setLog(`agent run · goal ${goal} · max steps ${maxSteps}`);
+    try {
+      const result = await api("/api/agent/run", {
+        method: "POST",
+        body: JSON.stringify({ goal, max_steps: maxSteps, focus_node_id: focus }),
+      });
+      if (output) {
+        output.textContent = (result.steps || []).map((step, index) => {
+          const status = step.ok ? "ok" : (step.allowed ? "failed" : "blocked");
+          return `${index + 1}. ${step.action} ${step.target} -> ${status}${step.error ? ` (${step.error})` : ""}`;
+        }).join("\n") || "No safe hypotheses selected.";
+      }
+      setLog(`agent done · ${result.succeeded}/${result.executed} succeeded · report ${result.report_path || "not saved"}`, "good");
+      await loadModel();
+    } catch (error) {
+      if (output) output.textContent = `error: ${error.message}`;
+      setLog(`agent failed: ${error.message}`, "error");
+    } finally {
+      state.busy = false;
+      if (button) button.disabled = false;
+    }
+  }
+
   // ------------------------------------------------------------------ events
   function bindEvents() {
     for (const tab of document.querySelectorAll(".view-tab")) {
@@ -975,6 +1008,7 @@
     });
 
     $("ai-analyze-btn")?.addEventListener("click", analyze);
+    $("agent-run-btn")?.addEventListener("click", runAgent);
     $("ai-fit-btn")?.addEventListener("click", fitGraph);
     $("ai-use-selected")?.addEventListener("click", () => {
       const node = window.twelve?.getSelectedNode?.();

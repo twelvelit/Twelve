@@ -684,8 +684,114 @@ class SystemExpert(Expert):
         return result
 
 
-def default_experts() -> list[Expert]:
-    return [
+class HardeningExpert(Expert):
+    """Architectural module: dedicated defensive posture and fingerprints.
+
+    It is only instantiated when the current model carries the
+    ``expert_hardening_recon`` head. It proposes the new read-only ``hash`` and
+    ``search`` primitives and never mutates anything.
+    """
+
+    id = "hardening_recon"
+    name = "Hardening Recon"
+    domain = "hardening"
+    description = (
+        "Fingerprints sensitive/executable files and searches project text for "
+        "credential-like tokens without leaving the allowed roots."
+    )
+    version = "0.1.0"
+    priority = 66
+    handles = ("file", "dir", "process")
+    tags = ("defense", "hardening", "hash", "search")
+
+    def analyze(self, context: AnalysisContext) -> list[Hypothesis]:
+        result: list[Hypothesis] = []
+        focus = context.focus
+        if focus is not None and focus.kind in {"file", "dir"}:
+            result.extend(self._inspect(context, focus, priority=90))
+            return result
+
+        candidates = [
+            node
+            for node in context.interesting_nodes("file", _file_score, limit=4)
+            if node.features.get("path")
+        ]
+        for index, node in enumerate(candidates[:2]):
+            result.extend(self._inspect(context, node, priority=64 - index * 6))
+
+        sandbox = context.sandbox
+        settings = getattr(sandbox, "settings", None)
+        project = getattr(settings, "project_root", None)
+        scratch = getattr(settings, "sandbox_work", None)
+        target = project or scratch
+        if target is not None:
+            result.append(
+                self.make_hypothesis(
+                    context,
+                    title="Search project text for credential markers",
+                    summary=(
+                        "Literal, case-insensitive search for password/token/secret "
+                        "markers under the allowed project root. Read-only and capped."
+                    ),
+                    action="search",
+                    target=str(target),
+                    target_node=None,
+                    tags=["hardening", "search", "credentials"],
+                    priority=58,
+                    modifier={"pattern": "password", "ignore_case": True},
+                )
+            )
+        return result
+
+    def _inspect(
+        self,
+        context: AnalysisContext,
+        node: Node,
+        *,
+        priority: int,
+    ) -> list[Hypothesis]:
+        path = node.features.get("path")
+        if not path:
+            return []
+        tags = ["hardening"]
+        if _sensitive_path(node):
+            tags.append("sensitive-path")
+        if _is_suid(node) or _is_sgid(node):
+            tags.append("elevated")
+        if _is_world_writable(node):
+            tags.append("world-writable")
+        result: list[Hypothesis] = []
+        if node.kind == "file":
+            result.append(
+                self.make_hypothesis(
+                    context,
+                    title=f"Fingerprint {node.label}",
+                    summary="Compute a bounded SHA-256 fingerprint for integrity and change tracking.",
+                    action="hash",
+                    target=str(path),
+                    target_node=node,
+                    tags=tags + ["hash"],
+                    priority=priority,
+                )
+            )
+            result.append(
+                self.make_hypothesis(
+                    context,
+                    title=f"Search text near {node.label}",
+                    summary="Search the target path for defensive markers using the literal search primitive.",
+                    action="search",
+                    target=str(path),
+                    target_node=node,
+                    tags=tags + ["search"],
+                    priority=priority - 12,
+                    modifier={"pattern": "password", "ignore_case": True},
+                )
+            )
+        return result
+
+
+def default_experts(module_ids: set[str] | None = None) -> list[Expert]:
+    experts: list[Expert] = [
         PrivilegeExpert(),
         ProcessExpert(),
         NetworkExpert(),
@@ -693,6 +799,10 @@ def default_experts() -> list[Expert]:
         MountExpert(),
         SystemExpert(),
     ]
+    module_ids = module_ids or set()
+    if "expert_hardening_recon" in module_ids:
+        experts.append(HardeningExpert())
+    return experts
 
 
 _ROUTE_GOAL_BONUS = {

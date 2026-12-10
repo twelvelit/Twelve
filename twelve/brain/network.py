@@ -4,54 +4,30 @@ import math
 import random
 from typing import Any
 
+from ..architecture import (
+    BASE_EXPERT_HEAD_IDS as EXPERT_HEAD_IDS,
+    BASE_HEAD_IDS,
+    BASE_HEAD_IDS as HEAD_IDS,
+    BASE_ORACLE_HEAD_IDS as ORACLE_HEAD_IDS,
+    HEAD_KIND,
+    HEAD_LABELS,
+    ModuleSpec,
+    architecture_info,
+)
 from .features import FEATURE_NAMES
 
-MODEL_VERSION = "neural-0.1"
-
-EXPERT_HEAD_IDS: tuple[str, ...] = (
-    "expert_privilege_recon",
-    "expert_process_recon",
-    "expert_net_recon",
-    "expert_fs_recon",
-    "expert_mount_recon",
-    "expert_system_recon",
-)
-ORACLE_HEAD_IDS: tuple[str, ...] = (
-    "oracle_applicability",
-    "oracle_exit",
-    "oracle_delta",
-    "oracle_similarity",
-    "oracle_chain",
-)
-HEAD_IDS: tuple[str, ...] = EXPERT_HEAD_IDS + ORACLE_HEAD_IDS
-
-HEAD_LABELS: dict[str, str] = {
-    "expert_privilege_recon": "Privilege value",
-    "expert_process_recon": "Process value",
-    "expert_net_recon": "Network value",
-    "expert_fs_recon": "Filesystem value",
-    "expert_mount_recon": "Mount value",
-    "expert_system_recon": "System value",
-    "oracle_applicability": "Applicability",
-    "oracle_exit": "Exit success",
-    "oracle_delta": "Graph delta",
-    "oracle_similarity": "Pattern similarity",
-    "oracle_chain": "Goal value",
-}
-
-HEAD_KIND: dict[str, str] = {
-    **{head: "expert" for head in EXPERT_HEAD_IDS},
-    **{head: "oracle" for head in ORACLE_HEAD_IDS},
-}
+MODEL_VERSION = "neural-0.2"
 
 
 class Brain:
     """A small, mutable multi-head network.
 
-    Topology is fixed at the interface level: 52 immutable input features,
-    a mutable hidden layer of tanh neurons, and 11 sigmoid heads (6 expert
-    value heads + 5 oracle heads). Weight and neuron evolution mutate this
-    object; they never change the feature schema or the head IDs.
+    The feature stem is versioned: the original 52 Golden Base indices never
+    move, and later primitive features are appended with zero initial weights.
+    The hidden layer is mutable and the sigmoid heads are dynamic (11 base
+    heads plus any accepted architectural module heads). Weight, neuron and
+    architecture evolution mutate this object; they never reinterpret an
+    existing feature index.
     """
 
     def __init__(
@@ -64,9 +40,10 @@ class Brain:
         b1: list[float] | None = None,
         W2: list[list[float]] | None = None,
         b2: list[float] | None = None,
+        head_ids: list[str] | tuple[str, ...] | None = None,
     ) -> None:
         self.input_dim = input_dim
-        self.head_ids = list(HEAD_IDS)
+        self.head_ids = list(head_ids or HEAD_IDS)
         self.rng = random.Random(seed)
         if W1 is None:
             scale_in = 1.0 / math.sqrt(max(1, input_dim))
@@ -139,11 +116,57 @@ class Brain:
         return Brain(
             input_dim=self.input_dim,
             hidden=self.hidden,
+            head_ids=list(self.head_ids),
             W1=[list(row) for row in self.W1],
             b1=list(self.b1),
             W2=[list(row) for row in self.W2],
             b2=list(self.b2),
         )
+
+    # ------------------------------------------------------------------ growth
+    def extend_features(self, new_dim: int, *, seed: int = 0) -> dict[str, Any]:
+        """Append zero columns to the stem without reinterpreting any index.
+
+        This is a versioned stem extension: every old feature keeps its index,
+        new features start with zero weight and are learned normally. Golden
+        Base is never mutated; callers extend a clone before training.
+        """
+        new_dim = int(new_dim)
+        if new_dim <= self.input_dim:
+            return {
+                "type": "extend_features",
+                "from": self.input_dim,
+                "to": self.input_dim,
+                "added": 0,
+            }
+        added = new_dim - self.input_dim
+        for row in self.W1:
+            row.extend([0.0] * added)
+        old = self.input_dim
+        self.input_dim = new_dim
+        self._repair_shapes()
+        return {
+            "type": "extend_features",
+            "from": old,
+            "to": new_dim,
+            "added": added,
+        }
+
+    def add_head(self, spec: ModuleSpec, rng: random.Random) -> dict[str, Any] | None:
+        if spec.head_id in self.head_ids:
+            return None
+        scale = 1.0 / math.sqrt(max(1, self.hidden))
+        self.head_ids.append(spec.head_id)
+        self.W2.append([rng.uniform(-scale, scale) * 0.1 for _ in range(self.hidden)])
+        self.b2.append(0.0)
+        self._repair_shapes()
+        return {
+            "type": "add_head",
+            "module": spec.id,
+            "head": spec.head_id,
+            "kind": spec.kind,
+            "label": spec.label,
+        }
 
     # ------------------------------------------------------------------ mutation
     def mutate_weights(
@@ -271,6 +294,7 @@ class Brain:
             "input_dim": self.input_dim,
             "hidden": self.hidden,
             "heads": list(self.head_ids),
+            "architecture": architecture_info(self.head_ids),
             "W1": [[round(value, 6) for value in row] for row in self.W1],
             "b1": [round(value, 6) for value in self.b1],
             "W2": [[round(value, 6) for value in row] for row in self.W2],
@@ -284,9 +308,11 @@ class Brain:
         # reconstruct a random brain from a snapshot.
         if not payload.get("W1") and isinstance(payload.get("weights"), dict):
             payload = payload["weights"]
+        heads = payload.get("heads")
         return cls(
             input_dim=int(payload.get("input_dim", len(FEATURE_NAMES))),
             hidden=int(payload.get("hidden", len(payload.get("W1") or []))),
+            head_ids=list(heads) if heads else None,
             W1=payload.get("W1") or [],
             b1=payload.get("b1") or [],
             W2=payload.get("W2") or [],

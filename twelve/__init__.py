@@ -1,3 +1,3 @@
-"""Twelve — Action-Only OS Engine (Phase 1 skeleton)."""
+"""Twelve — Action-Only OS Engine (Phase 2)."""
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"

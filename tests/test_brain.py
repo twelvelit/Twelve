@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import json
+import random
 import shutil
 import tempfile
 import unittest
@@ -8,8 +10,11 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from twelve.ai.base import ActionSpec, Hypothesis
-from twelve.brain.dataset import build_datasets
-from twelve.brain.features import FEATURE_NAMES, extract_features
+from twelve.ai.engine import ExpertSystem
+from twelve.architecture import MODULE_BY_ID
+from twelve.brain import llm_audit
+from twelve.brain.dataset import build_dataset, build_datasets
+from twelve.brain.features import BASE_FEATURE_DIM, FEATURE_NAMES, extract_features
 from twelve.brain.network import HEAD_IDS, Brain
 from twelve.brain.service import BrainService
 from twelve.brain.store import GOLDEN_ID
@@ -160,6 +165,137 @@ class BrainTests(unittest.TestCase):
         self.assertIn("support", prediction)
         self.assertEqual(prediction["expert_head"], "expert_fs_recon")
         self.assertIn("oracle_applicability", prediction["oracles"])
+
+    # ---------------------------------------------------------- architecture
+    def test_feature_stem_extension_appends_without_shifting_base(self) -> None:
+        self.assertEqual(len(FEATURE_NAMES), 58)
+        self.assertEqual(FEATURE_NAMES[0], "action:read")
+        self.assertEqual(FEATURE_NAMES[BASE_FEATURE_DIM - 1], "goal:defense")
+        self.assertEqual(FEATURE_NAMES[52], "action:hash")
+        self.assertEqual(FEATURE_NAMES[53], "action:search")
+        vector = extract_features(
+            "search",
+            str(self.root),
+            {"pattern": "twelve"},
+            settings=self.settings,
+            target_kind="dir",
+        )
+        feature = dict(zip(FEATURE_NAMES, vector))
+        self.assertEqual(feature["action:search"], 1.0)
+        self.assertEqual(feature["search:pattern_present"], 1.0)
+        self.assertEqual(len(vector), len(FEATURE_NAMES))
+
+    def test_brain_can_add_a_module_head_and_extend_stem(self) -> None:
+        brain = Brain(input_dim=BASE_FEATURE_DIM, hidden=5, seed=2)
+        spec = MODULE_BY_ID["oracle_cost"]
+        result = brain.add_head(spec, random.Random(1))
+        self.assertIsNotNone(result)
+        self.assertIn("oracle_cost", brain.head_ids)
+        extended = brain.extend_features(len(FEATURE_NAMES))
+        self.assertEqual(brain.input_dim, len(FEATURE_NAMES))
+        self.assertGreater(extended["added"], 0)
+        restored = Brain.from_dict({"weights": brain.to_dict()})
+        self.assertEqual(restored.head_ids, brain.head_ids)
+        self.assertEqual(restored.input_dim, brain.input_dim)
+        vector = [0.0] * brain.input_dim
+        _, outputs = restored.forward(vector)
+        self.assertIn("oracle_cost", outputs)
+
+    def test_training_extends_golden_stem_and_records_it(self) -> None:
+        golden = Brain.from_dict(self.brain.store.golden())
+        self.assertEqual(golden.input_dim, BASE_FEATURE_DIM)
+        result = self.brain.train(epochs=2, seed=3, limit=32)
+        current = self.brain.store.current()
+        self.assertEqual(current["topology"]["input_dim"], len(FEATURE_NAMES))
+        self.assertTrue(
+            any(
+                mutation.get("type") == "extend_features"
+                for mutation in current.get("mutations") or []
+            )
+        )
+        self.assertEqual(result["backup"]["id"], current["id"])
+
+    def test_dataset_labels_include_module_heads(self) -> None:
+        dataset = build_dataset(
+            self.settings, self.sandbox, seed=5, limit=220, include_real=False
+        )
+        self.assertTrue(dataset.samples)
+        self.assertIn("oracle_cost", dataset.samples[0].labels)
+        self.assertIn("expert_hardening_recon", dataset.samples[0].labels)
+        self.assertIn("hash", dataset.stats["actions"])
+        self.assertIn("search", dataset.stats["actions"])
+
+    def test_llm_audit_parses_and_requires_an_explicit_useful_verdict(self) -> None:
+        parsed = llm_audit.parse_response(
+            'noise ```json {"useful": true, "score": 0.8, "reason": "distinct"} ```'
+        )
+        self.assertTrue(parsed["useful"])
+        self.assertEqual(parsed["score"], 0.8)
+
+        class FakeClient:
+            def generate(self, prompt: str, model: str) -> str:
+                return json.dumps(
+                    {"useful": True, "score": 0.9, "reason": "learnable signal"}
+                )
+
+        dataset = build_dataset(
+            self.settings, self.sandbox, seed=5, limit=24, include_real=False
+        )
+        audit = llm_audit.audit_module(
+            MODULE_BY_ID["oracle_cost"],
+            dataset.samples,
+            model="fake",
+            client=FakeClient(),
+        )
+        self.assertTrue(audit["available"])
+        self.assertTrue(audit["useful"])
+        self.assertGreater(audit["evidence"]["samples"], 0)
+
+        unavailable = llm_audit.audit_module(
+            MODULE_BY_ID["oracle_cost"],
+            dataset.samples,
+            model="fake",
+            client=None,
+        )
+        self.assertFalse(unavailable["available"])
+        self.assertFalse(unavailable["useful"])
+
+    def test_architecture_evolution_activates_static_module(self) -> None:
+        class FakeClient:
+            def generate(self, prompt: str, model: str) -> str:
+                return json.dumps(
+                    {"useful": True, "score": 0.9, "reason": "adds a cost head"}
+                )
+
+        self.brain.train(epochs=4, seed=9, limit=40)
+        result = self.brain.evolve(
+            generations=2,
+            population=5,
+            structural=True,
+            architecture=True,
+            epochs_per_candidate=2,
+            seed=9,
+            limit=40,
+            llm_client=FakeClient(),
+        )
+        self.assertTrue(result["ok"])
+        current = self.brain.store.current()
+        self.assertTrue(current["architecture"]["modules"])
+        self.assertTrue(
+            any(audit["module"] for row in result["chain"] for audit in row["llm_audits"])
+        )
+        self.assertIn(
+            "oracle_cost", current["topology"]["heads"]
+        )
+        system = ExpertSystem(self.settings, self.sandbox)
+        self.assertGreaterEqual(len(system.experts), 6)
+        self.assertGreaterEqual(len(system.oracles), 6)
+        module_ids = {node["id"] for node in system.module_graph()["nodes"]}
+        self.assertIn("oracle_oracle_cost", module_ids)
+        self.brain.restore(GOLDEN_ID)
+        system._refresh_registry()
+        self.assertEqual(len(system.experts), 6)
+        self.assertEqual(len(system.oracles), 5)
 
 
 if __name__ == "__main__":

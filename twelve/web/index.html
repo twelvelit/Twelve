@@ -100,6 +100,8 @@
             <option value="read">read</option>
             <option value="exec">exec</option>
             <option value="write">write</option>
+            <option value="hash">hash</option>
+            <option value="search">search</option>
           </select>
           <input id="action-target" type="text" value="/proc/self/status" spellcheck="false">
           <button id="action-run" class="primary">Run</button>
@@ -179,6 +181,23 @@
         <div id="ai-focus-info" class="muted small">Global scan (no focus)</div>
       </section>
 
+      <section class="block">
+        <h2>Agent run</h2>
+        <div class="analysis-controls">
+          <select id="agent-goal">
+            <option value="recon">goal: recon</option>
+            <option value="privilege">goal: privilege</option>
+            <option value="network">goal: network</option>
+            <option value="defense">goal: defense</option>
+          </select>
+          <label>steps <input id="agent-steps" type="number" min="1" max="12" value="5"></label>
+          <div class="analysis-buttons">
+            <button id="agent-run-btn" class="primary">Run agent</button>
+          </div>
+        </div>
+        <pre id="agent-output" class="output">// bounded recon workflow</pre>
+      </section>
+
       <section class="block grow">
         <h2>Hypotheses</h2>
         <div id="ai-hypotheses" class="hypotheses">
@@ -249,7 +268,7 @@
         <div class="empty-card">
           <div class="empty-icon">◉</div>
           <h3>Neural brain</h3>
-          <p>Фиксированный входной слой → изменяемые скрытые нейроны → 6 экспертных и 5 оракульных голов. Нажми на любой узел, чтобы увидеть его внутренности.</p>
+          <p>Версионированный входной слой (52 базовых + 6 добавленных признаков) → изменяемые скрытые нейроны → 6 экспертных и 5 оракульных голов + архитектурные модули. Нажми на любой узел, чтобы увидеть его внутренности.</p>
         </div>
       </div>
     </section>
@@ -261,6 +280,9 @@
           <label>epochs <input id="brain-epochs" type="number" min="1" max="200" value="12"></label>
           <label>generations <input id="brain-generations" type="number" min="1" max="12" value="3"></label>
           <label>population <input id="brain-population" type="number" min="1" max="8" value="4"></label>
+        </div>
+        <div class="brain-controls">
+          <label class="filter"><input id="brain-architecture" type="checkbox"> architecture (LLM-audited)</label>
         </div>
         <div class="analysis-buttons">
           <button id="brain-train-btn" class="primary">Train</button>

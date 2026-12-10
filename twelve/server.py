@@ -11,6 +11,7 @@ from urllib.parse import parse_qs, unquote, urlparse
 
 from . import __version__
 from .actions import ActionExecutor
+from .agent import AgentWorkflow
 from .ai.engine import ExpertSystem
 from .builder import GraphBuilder
 from .config import Settings, settings as default_settings
@@ -27,6 +28,14 @@ class TwelveApp:
         self.builder = GraphBuilder(settings)
         self.actions = ActionExecutor(settings, self.sandbox)
         self.ai = ExpertSystem(settings, self.sandbox)
+        self.agent = AgentWorkflow(
+            settings,
+            self.sandbox,
+            self.actions,
+            self.ai,
+            self.store,
+            self.builder,
+        )
         self._scan_lock = threading.Lock()
 
     def status(self) -> dict[str, Any]:
@@ -189,15 +198,21 @@ class TwelveApp:
         epochs = _clamp_int(payload.get("epochs_per_candidate"), 1, 30, 6)
         seed = _clamp_int(payload.get("seed"), 1, 10_000_000, self.settings.brain_seed)
         structural = bool(payload.get("structural", True))
+        architecture = bool(payload.get("architecture", False))
+        llm_model = payload.get("llm_model")
+        if llm_model is not None and not isinstance(llm_model, str):
+            raise ValueError("llm_model must be a string")
         limit = payload.get("limit")
         limit = None if limit in (None, 0) else _clamp_int(limit, 4, 500, 160)
         return self._brain().evolve(
             generations=generations,
             population=population,
             structural=structural,
+            architecture=architecture,
             epochs_per_candidate=epochs,
             seed=seed,
             limit=limit,
+            llm_model=llm_model or None,
         )
 
     def brain_backup(self, payload: dict[str, Any]) -> dict[str, Any]:
@@ -236,6 +251,21 @@ class TwelveApp:
             max_hypotheses=max_hypotheses,
         )
         return snapshot
+
+    def agent_run(self, payload: dict[str, Any]) -> dict[str, Any]:
+        goal = payload.get("goal", "recon")
+        if not isinstance(goal, str):
+            raise ValueError("goal must be a string")
+        max_steps = _clamp_int(payload.get("max_steps"), 1, 12, 5)
+        focus = payload.get("focus_node_id")
+        if focus is not None and not isinstance(focus, str):
+            raise ValueError("focus_node_id must be a string or null")
+        return self.agent.run(
+            goal=goal,
+            max_steps=max_steps,
+            focus_node_id=focus or None,
+            rescan=bool(payload.get("rescan", False)),
+        )
 
 
 class TwelveHTTPServer(ThreadingHTTPServer):
@@ -336,6 +366,9 @@ class TwelveRequestHandler(BaseHTTPRequestHandler):
                 return
             if path == "/api/ai/analyze":
                 self._send_json(self.app.ai_analyze(payload))
+                return
+            if path == "/api/agent/run":
+                self._send_json(self.app.agent_run(payload))
                 return
             if path == "/api/brain/train":
                 self._send_json(self.app.brain_train(payload))

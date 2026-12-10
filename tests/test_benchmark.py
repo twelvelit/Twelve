@@ -5,7 +5,7 @@ import unittest
 from pathlib import Path
 from types import SimpleNamespace
 
-from twelve.brain.features import FEATURE_NAMES, extract_features
+from twelve.brain.features import BASE_FEATURE_DIM, FEATURE_NAMES, extract_features
 from twelve.brain.network import Brain
 from twelve.config import Settings
 from twelve.sandbox import Sandbox
@@ -90,7 +90,8 @@ class BenchmarkUtilityTests(unittest.TestCase):
         self.assertIn(str(self.settings.max_write_bytes), prompt)
 
     def test_fixed_feature_count_is_documented(self) -> None:
-        self.assertEqual(len(FEATURE_NAMES), 52)
+        self.assertEqual(BASE_FEATURE_DIM, 52)
+        self.assertEqual(len(FEATURE_NAMES), 58)
 
     def test_brain_forward_latency_budget(self) -> None:
         brain = Brain(seed=7)

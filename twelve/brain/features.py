@@ -10,14 +10,19 @@ from typing import Any
 from ..sandbox import ALLOWED_EXEC_COMMANDS, DENIED_READ_PATTERNS, Sandbox
 
 
-ACTION_NAMES = ("read", "stat", "list", "exec", "write")
+BASE_FEATURE_DIM = 52
+BASE_ACTION_NAMES = ("read", "stat", "list", "exec", "write")
+EXTRA_ACTION_NAMES = ("hash", "search")
+ACTION_NAMES = BASE_ACTION_NAMES + EXTRA_ACTION_NAMES
 TARGET_KINDS = ("file", "dir", "process", "socket", "mount", "user", "unknown")
 GOALS = ("recon", "privilege", "network", "defense")
 
 # The input schema is part of the immutable stem. Evolution may change neurons
-# and weights, but it must never silently reinterpret a feature index.
+# and weights, but it must never silently reinterpret a feature index. New
+# primitives are appended after the original 52 features, so Golden Base and
+# every old backup keep exactly the same meaning for indices 0..51.
 FEATURE_NAMES: tuple[str, ...] = (
-    *(f"action:{name}" for name in ACTION_NAMES),  # 0..4
+    *(f"action:{name}" for name in BASE_ACTION_NAMES),  # 0..4
     *(f"kind:{kind}" for kind in TARGET_KINDS),  # 5..11
     "path:project",  # 12
     "path:proc",  # 13
@@ -56,6 +61,13 @@ FEATURE_NAMES: tuple[str, ...] = (
     "target:relative",  # 46
     "target:special",  # 47
     *(f"goal:{goal}" for goal in GOALS),  # 48..51
+    # Versioned stem extension (neural-0.2): new primitives are appended so
+    # the first 52 indices remain byte-for-byte compatible with Golden Base.
+    *(f"action:{name}" for name in EXTRA_ACTION_NAMES),  # 52..53
+    "search:pattern_present",  # 54
+    "search:pattern_len_log",  # 55
+    "search:ignore_case",  # 56
+    "hash:target_file",  # 57
 )
 
 FEATURE_GROUPS: tuple[dict[str, Any], ...] = (
@@ -106,6 +118,12 @@ FEATURE_GROUPS: tuple[dict[str, Any], ...] = (
         "label": "Context",
         "indices": (42, 43, 44, 45) + tuple(range(48, 52)),
         "description": "Exec allow-list, process uid, sensitivity and goal.",
+    },
+    {
+        "id": "primitive",
+        "label": "New primitives",
+        "indices": tuple(range(52, 58)),
+        "description": "Hash/search action flags, search pattern shape and hash target kind.",
     },
 )
 
@@ -252,6 +270,19 @@ def extract_features(
         or str(real).startswith("/proc/self/")
     )
     vectors[f"goal:{goal}"] = 1.0
+
+    pattern = modifier.get("pattern", "")
+    pattern_text = pattern if isinstance(pattern, str) else str(pattern or "")
+    if action == "search":
+        vectors["search:pattern_present"] = float(bool(pattern_text))
+        vectors["search:pattern_len_log"] = _clip(
+            math.log1p(len(pattern_text)) / 6.0
+        )
+        vectors["search:ignore_case"] = float(bool(modifier.get("ignore_case", True)))
+    if action == "hash":
+        vectors["hash:target_file"] = float(
+            exists and not stat_module.S_ISDIR(file_mode)
+        )
 
     return [round(vectors[name], 6) for name in FEATURE_NAMES]
 

@@ -8,16 +8,20 @@ network now sits next to it and learns a world model of sandbox primitives:
 - a read-only sensor that turns real Linux data (`/proc`, `/sys`, filesystem) into a graph;
 - a stable graph model with normalized node features and typed edges;
 - a sandboxed action executor (`bwrap`) with a read-only policy and a bounded writable scratch dir;
-- a **static expert system** (six experts) + **oracle consilium** (five oracles);
-- a **neural brain** with a fixed 52-feature stem, a mutable hidden layer and 11 heads;
-- a sandbox curriculum, training loop, blind holdout, backups, weight evolution and structural evolution;
+- a **static expert system** (six base experts + one evolvable module) and an **oracle consilium** (five base oracles + one evolvable module);
+- a **neural brain** with a versioned 58-feature stem (the original 52 immutable indices + 6 appended primitive features), a mutable hidden layer and 11 base heads plus architecture heads;
+- a sandbox curriculum **plus real exec observations and logged real actions**, training loop, blind holdout, backups, weight evolution, structural evolution and **LLM-audited architectural evolution**;
+- new read-only built-in primitives: `hash` (SHA-256) and `search` (literal, capped content search);
+- a bounded **agent workflow**: graph → analysis → policy-checked primitives → Markdown report;
 - a small HTTP API and CLI;
 - a browser UI with three views: the OS graph, the AI model graph and **Brain & Evolution**.
 
 The neural layer is advisory. It never overrides the sandbox policy or the
 oracle verdicts. Training, backup/restore, evolution and blind audits are fully
-local and dependency-free. Section 9 (“!?”), instincts/reflection bridges and
-the third evolution stage (neurogenesis) are deliberately out of scope.
+local and dependency-free. Architectural modules are pre-defined and reviewed;
+the LLM only audits their usefulness and never controls runtime actions.
+Section 9 (“!?”), instincts/reflection bridges and autonomous primitive
+invention are deliberately out of scope.
 
 ## Quick start
 
@@ -34,12 +38,16 @@ python3 -m twelve.cli scan
 python3 -m twelve.cli sandbox-status
 python3 -m twelve.cli action stat /proc/self/status
 python3 -m twelve.cli action exec "uname -a"
+python3 -m twelve.cli action hash README.md
+python3 -m twelve.cli action search . --modifier '{"pattern":"Action-Only","ignore_case":true}'
 python3 -m twelve.cli ai-status
 python3 -m twelve.cli analyze --goal recon --max-hypotheses 8
 python3 -m twelve.cli analyze --focus <node-id> --goal privilege --json
+python3 -m twelve.cli agent-run --goal recon --max-steps 5
 python3 -m twelve.cli brain-status
 python3 -m twelve.cli brain-train --epochs 24
 python3 -m twelve.cli brain-evolve --generations 3 --population 5
+python3 -m twelve.cli brain-evolve --generations 3 --population 5 --architecture --llm-model phi3:latest
 python3 -m twelve.cli brain-audit
 python3 -m twelve.cli brain-backup --label "checkpoint"
 python3 -m twelve.cli brain-restore golden_base
@@ -76,6 +84,37 @@ Commands run through `bwrap` when available:
 If `bwrap` is not available, the policy sandbox still works for `read`/`stat`/`list`/`write`,
 but `exec` is disabled. The `write` primitive only ever creates or appends UTF-8 text under
 `.twelve/sandbox/work`; directories must already exist.
+
+### Built-in primitives
+
+| Primitive | Effect | Boundary |
+|---|---|---|
+| `read` | bounded UTF-8 sample | allowed roots, denied-list, size cap |
+| `stat` | metadata, mode, inode, symlink target | allowed roots |
+| `list` | one directory level | allowed roots |
+| `exec` | allow-listed command | `bwrap`, no network, read-only system |
+| `write` | create/append UTF-8 text | scratch only, size cap, realpath |
+| `hash` | SHA-256 fingerprint | allowed roots, `max_hash_bytes` |
+| `search` | literal content search | allowed roots, file/match/size caps, no symlink follow |
+
+`hash` and `search` are read-only. `search` skips `.git`, `__pycache__`,
+`.twelve`, `node_modules`, binary files and symlinks, and never leaves the
+allowed roots.
+
+## Agent workflow
+
+`python3 -m twelve.cli agent-run` (or `POST /api/agent/run`) runs the first
+bounded agent-level workflow:
+
+1. use the current OS graph (or rescan);
+2. run the static experts + oracle consilium for a goal;
+3. select up to N `recommend`/`inspect` hypotheses, de-duplicated by primitive and target;
+4. re-check the sandbox policy, then execute each through the normal action budget and audit log;
+5. write a Markdown report under `.twelve/sandbox/work/reports/`.
+
+The agent cannot invent primitives, bypass policy, or execute a rejected
+hypothesis. Every step remains visible in the action chain and the normal
+action log.
 
 ## Architecture
 
@@ -122,18 +161,24 @@ a socket uses its inode.
 
 ## Static AI layer
 
-The model is versioned `static-0.2`. It routes graph nodes to experts, asks the
+The model is versioned `static-0.3`. It routes graph nodes to experts, asks the
 experts for action hypotheses, and lets the oracle consilium score every
 hypothesis before anything runs.
 
 - **Router (`Thalamus`)** — activates experts by focus node kind and goal.
 - **Experts** — `privilege_recon`, `process_recon`, `net_recon`, `fs_recon`,
-  `mount_recon`, `system_recon`. Each proposes `read`/`stat`/`list`/`exec`/`write`;
-  the write hypothesis is always confined to the scratch root.
+  `mount_recon`, `system_recon`, plus the architecture module
+  `hardening_recon` when its neural head is active. Each proposes
+  `read`/`stat`/`list`/`exec`/`write`/`hash`/`search`; writes are always
+  confined to the scratch root.
 - **Oracles** — `oracle_applicability`, `oracle_exit`, `oracle_delta`,
-  `oracle_similarity`, `oracle_chain`. Applicability applies the same sandbox
-  policy as the executor, so a hypothesis outside the allowed roots scores
-  `0.0` and is rejected.
+  `oracle_similarity`, `oracle_chain`, plus the architecture module
+  `oracle_cost` when active. Applicability applies the same sandbox policy as
+  the executor, so a hypothesis outside the allowed roots scores `0.0` and is
+  rejected.
+- **Architecture registry** — static experts/oracles follow the active neural
+  head set. Restoring Golden Base deactivates architectural modules
+  immediately; accepting a module activates it without a restart.
 - **Consilium** — aggregates oracle `score` + `confidence`, then combines them
   into `score`, `uncertainty`, `agreement` and a verdict:
   `recommend`, `inspect`, `low_value` or `reject`.
@@ -151,31 +196,38 @@ top incoming weights.
 
 ## Neural brain
 
-The brain lives in `twelve/brain/` and is versioned `neural-0.1`.
+The brain lives in `twelve/brain/` and is versioned `neural-0.2`.
 
 ```
-52 fixed input features
+58 input features (52 Golden Base indices + 6 appended)
         │
         ▼
 20 mutable tanh neurons          ← add/prune neurons, prune connections
         │
-        ├── 6 expert value heads
-        └── 5 oracle heads
+        ├── 6 base expert value heads
+        ├── 5 base oracle heads
+        └── architecture heads      ← oracle_cost, expert_hardening_recon
 ```
 
-- **Immutable stem** — `features.py` maps `(action, target, modifier, goal,
-  filesystem state)` into 52 stable features. Evolution cannot reinterpret an
-  index.
+- **Versioned stem** — `features.py` maps `(action, target, modifier, goal,
+  filesystem state)` into 58 features. The first 52 indices are byte-for-byte
+  identical to Golden Base; new primitive features are appended. Training a
+  Golden Base clone appends zero columns and records an `extend_features`
+  mutation, so no old index is ever reinterpreted.
 - **Mutable hidden layer** — neurons and their incoming/outgoing weights are
   evolved. The API exposes every weight for inspection.
 - **Heads** — expert value heads (`expert_*`) and oracle heads
   (`oracle_applicability`, `oracle_exit`, `oracle_delta`,
-  `oracle_similarity`, `oracle_chain`).
+  `oracle_similarity`, `oracle_chain`). Architectural modules add one head
+  each and are serialized with the backup.
 - **Curriculum** — `dataset.py` builds a deterministic sandbox curriculum:
   reads, stats, lists, writes, append, missing parents, read-only files,
   symlink escapes, size limits, allow-listed and denied exec, `/proc` reads,
-  project files and synthetic socket/mount/user anchors. It runs each scenario
-  for all four goals and records real sandbox outcomes.
+  project files, `hash`/`search`, synthetic socket/mount/user anchors, **real
+  bwrap exec observations**, `hash`/`search` observations, and recent logged
+  real actions. It runs each scenario for all four goals and records real
+  sandbox outcomes. The blind split never includes real logs or real exec
+  samples, so the holdout stays seed-separated.
 - **Splits** — train/validation come from one deterministic dataset; the blind
   holdout is generated from a separate seed and is never used for gradient
   updates or candidate selection. It is only used for acceptance and audit.
@@ -183,8 +235,16 @@ The brain lives in `twelve/brain/` and is versioned `neural-0.1`.
   early restoration of the best validation checkpoint.
 - **Evolution** — each generation compares a control, weight mutations, stronger
   weight mutations and structural candidates (add neuron, prune neuron, prune
-  connections). A candidate is accepted only if blind efficiency improves
-  (`> 0.001`) or it is a structural compaction within a small tolerance.
+  connections). A candidate is accepted if blind efficiency improves
+  (`> 0.001`), if it is a structural compaction within a small tolerance, or
+  if it is an architecture module within `0.02` and passes the LLM audit.
+- **Architectural evolution** — the module registry
+  (`twelve/architecture.py`) contains reviewed candidates. An accepted module
+  adds one static expert/oracle and one neural head, and is recorded in the
+  backup's `architecture` field. Candidates are considered first, but only
+  after a local Ollama usefulness audit returns an explicit `useful=true`.
+  The audit receives real sample evidence (label balance, positive/negative
+  examples). The LLM is an auditor, not a runtime controller.
 - **Efficiency** — `0.4 × validation accuracy + 0.4 × blind accuracy +
   0.1 × (1 − validation loss) + 0.1 × (1 − blind loss)`, plus per-head
   accuracy/loss/Brier/calibration.
@@ -199,8 +259,11 @@ The brain lives in `twelve/brain/` and is versioned `neural-0.1`.
 - Manual backups, training runs and accepted evolution steps each create a new
   snapshot. The UI lists every checkpoint with its efficiency, blind accuracy,
   hidden size and parameter count.
-- `events.jsonl` records the agent action chain: init, train, evolve, audit,
-  backup and restore. The UI combines it with the sandbox action log.
+- `events.jsonl` records the agent action chain: init, train, evolve,
+  `llm_audit`, audit, backup and restore. The UI combines it with the sandbox
+  action log.
+- Architectural backups carry `architecture.version`, active module IDs and the
+  full head list, so old and new lineages remain loadable.
 - `audit` runs the blind holdout on the current brain and the Golden Base and
   checks: not below golden, applicability ≥ 0.7, calibration ≤ 0.3 and
   efficiency ≥ 0.45.
@@ -210,14 +273,26 @@ The brain lives in `twelve/brain/` and is versioned `neural-0.1`.
 `tests/benchmark_vs_llm.py` (also `make bench`) asks the trained `oracle_exit`
 head and a warm local Ollama model the same question on the same stratified
 blind samples: *will this sandbox primitive succeed?* Both sides receive the
-same policy and the same per-sample target facts. The brain is a 1.3k-parameter
-specialist trained on the curriculum; the LLM is a general zero-shot model.
-Model load time is excluded. Logs are in `tests/benchmark_logs/`.
+same policy and the same per-sample target facts. The brain is a 1.5k-parameter
+specialist trained on the curriculum + real observations; the LLM is a general
+zero-shot model. Model load time is excluded. Logs are in
+`tests/benchmark_logs/`.
 
-<!-- BENCH_TABLE -->
+Tiny clean run: 3 stratified blind scenarios, one local model, evolved agent
+`brain_manual_20261210T190335_750` (20 hidden, 1453 params, architecture
+`oracle_cost + expert_hardening_recon`). Log:
+`tests/benchmark_logs/bench_20261210T220351.md`.
 
-The LLM is not used at runtime by Twelve. This is a speed/specialization
-measurement, not a claim that a tiny world model replaces a general LLM.
+| System | Accuracy | Balanced acc. | Mean latency | Speedup vs LLM |
+| --- | ---: | ---: | ---: | ---: |
+| Twelve brain (full blind, 204) | 1.0000 | 1.0000 | 192.2 µs e2e / 58.3 µs forward | — |
+| Twelve brain (3-sample subset) | 1.0000 | 1.0000 | 192.2 µs e2e | — |
+| `phi3:latest` (3 samples) | 0.6667 | 0.5000 | 5805.9 ms | 30,201× |
+
+Three samples are a smoke test, not a statistical claim. The full blind column
+is measured on all 204 holdout samples. The LLM is not used at runtime by
+Twelve; this is a speed/specialization measurement, not a claim that a tiny
+world model replaces a general LLM.
 
 ## API
 
@@ -230,17 +305,18 @@ measurement, not a claim that a tiny world model replaces a general LLM.
 | POST | `/api/snapshot` | persist current graph |
 | GET | `/api/snapshots` | list snapshots |
 | GET | `/api/snapshots/<id>` | load snapshot |
-| POST | `/api/action` | safe primitive: `read`, `stat`, `list`, `exec`, `write` |
+| POST | `/api/action` | safe primitive: `read`, `stat`, `list`, `exec`, `write`, `hash`, `search` |
 | GET | `/api/log` | recent action log |
 | GET | `/api/ai/status` | static AI snapshot summary |
 | GET | `/api/ai/model` | module graph, experts, oracles, last hypotheses |
 | GET | `/api/ai/snapshot` | full persisted AI snapshot |
 | POST | `/api/ai/analyze` | run experts + consilium (`goal`, `focus_node_id`, `max_hypotheses`) |
+| POST | `/api/agent/run` | bounded agent workflow (`goal`, `max_steps`, `focus_node_id`, `rescan`) |
 | GET | `/api/brain/status` | current brain, Golden Base, metrics and counters |
 | GET | `/api/brain/model` | full model view: feature groups, neurons, heads, backups, events |
 | GET | `/api/brain/backups` | backup list + event chain |
 | POST | `/api/brain/train` | train (`epochs`, `lr`, `seed`, `limit`, `label`) |
-| POST | `/api/brain/evolve` | evolve (`generations`, `population`, `structural`, `epochs_per_candidate`) |
+| POST | `/api/brain/evolve` | evolve (`generations`, `population`, `structural`, `architecture`, `llm_model`, `epochs_per_candidate`) |
 | POST | `/api/brain/audit` | run the blind holdout protocol |
 | POST | `/api/brain/backup` | create a manual immutable backup (`label`) |
 | POST | `/api/brain/restore` | restore a backup (`backup_id`), including `golden_base` |
@@ -273,13 +349,17 @@ curl -s -X POST http://127.0.0.1:8765/api/brain/evolve \
 
 - The safety AI is still static and rule-based; neural outputs are advisory.
 - One static AI snapshot (`.twelve/ai/current.json`); AI registry history is not versioned.
-- The brain evolves weights and hidden neurons only. The feature stem, head IDs and
-  the number of experts are fixed.
+- The brain evolves weights, hidden neurons and reviewed architecture modules.
+  The original 52 feature indices remain immutable; new primitive features are
+  appended. Runtime code generation is not allowed.
 - System evolution, neurogenesis, instincts, reflection and the “!?” bridge
   (section 9) are intentionally not implemented.
-- No external LLM is used yet; the blind protocol is local and deterministic.
+- An external local LLM is used only as an offline usefulness auditor for
+  architecture candidates. The blind protocol itself is local and deterministic,
+  and the LLM never controls runtime actions.
 - The graph is a snapshot, not yet an incremental delta stream.
-- The router/executor action space is `read/stat/list/exec-allowlisted/write-scratch`.
+- The router/executor action space is
+  `read/stat/list/exec-allowlisted/write-scratch/hash/search`.
 - No full OverlayFS root; `bwrap` is the kernel sandbox backend.
 - `/sys` scanning is optional because it can be large.
 - The UI caps visible graph nodes for responsiveness.

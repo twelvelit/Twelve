@@ -113,6 +113,52 @@ class HttpTests(unittest.TestCase):
         self.assertEqual(payload["bytes"], 12)
         self.assertTrue((self.settings.sandbox_work / "http-note.txt").exists())
 
+    def test_hash_search_and_agent_endpoints(self) -> None:
+        self._post(
+            "/api/scan",
+            {
+                "include_proc": False,
+                "include_fs": True,
+                "roots": [str(self.root)],
+            },
+        )
+        status, payload = self._post(
+            "/api/action",
+            {"action": "hash", "target": str(self.root / "hello.txt")},
+        )
+        self.assertEqual(status, 200)
+        self.assertTrue(payload["ok"], payload)
+        self.assertEqual(payload["algorithm"], "sha256")
+        self.assertEqual(len(payload["sha256"]), 64)
+
+        status, payload = self._post(
+            "/api/action",
+            {
+                "action": "search",
+                "target": str(self.root),
+                "modifier": {"pattern": "hello", "ignore_case": True},
+            },
+        )
+        self.assertEqual(status, 200)
+        self.assertTrue(payload["ok"], payload)
+        self.assertGreaterEqual(payload["count"], 1)
+        self.assertIn(
+            str(self.root / "hello.txt"),
+            {match["path"] for match in payload["matches"]},
+        )
+
+        status, payload = self._post(
+            "/api/agent/run",
+            {"goal": "recon", "max_steps": 2},
+        )
+        self.assertEqual(status, 200)
+        self.assertTrue(payload["ok"], payload)
+        self.assertLessEqual(len(payload["steps"]), 2)
+        self.assertGreaterEqual(payload["executed"], 1)
+        report = Path(payload["report_path"])
+        self.assertTrue(report.exists())
+        self.assertIn("# Twelve agent report", report.read_text(encoding="utf-8"))
+
     def test_ai_endpoints(self) -> None:
         self._post(
             "/api/scan",

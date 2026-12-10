@@ -6,17 +6,23 @@ import threading
 import time
 from typing import Any
 
-from ..config import Settings
-from ..sandbox import Sandbox
-from .dataset import Dataset, build_datasets
-from .features import FEATURE_GROUPS, FEATURE_NAMES, default_probe, extract_features
-from .network import (
-    EXPERT_HEAD_IDS,
-    HEAD_IDS,
+from ..architecture import (
+    ALL_HEAD_IDS,
     HEAD_KIND,
     HEAD_LABELS,
-    Brain,
+    MODULE_BY_HEAD,
+    MODULE_SPECS,
+    ModuleSpec,
+    active_modules,
+    architecture_info,
+    pending_modules,
 )
+from ..config import Settings
+from ..sandbox import Sandbox
+from . import llm_audit
+from .dataset import Dataset, build_datasets
+from .features import FEATURE_GROUPS, FEATURE_NAMES, default_probe, extract_features
+from .network import Brain
 from .store import GOLDEN_ID, BrainStore
 from .trainer import evaluate, train_network
 
@@ -29,7 +35,10 @@ class BrainService:
         self.sandbox = sandbox
         self.store = BrainStore(settings)
         self._lock = threading.RLock()
-        self._dataset_cache: dict[tuple[int, int | None], tuple[Dataset, Dataset, Dataset]] = {}
+        self._dataset_cache: dict[
+            tuple[int, int | None, tuple[int, int]],
+            tuple[Dataset, Dataset, Dataset],
+        ] = {}
 
     # ------------------------------------------------------------------ status
     def status(self) -> dict[str, Any]:
@@ -49,6 +58,7 @@ class BrainService:
             "loss": metrics.get("loss", 0.0),
             "calibration_error": metrics.get("calibration_error", 0.0),
             "topology": current.get("topology") or {},
+            "architecture": current.get("architecture") or {},
             "training": bool(current.get("training")),
             "mutations": len(current.get("mutations") or []),
             "backups": len(self.store.list_backups()),
@@ -115,12 +125,14 @@ class BrainService:
                 for neuron in range(brain.hidden)
             ]
             weights.sort(key=lambda row: abs(row["weight"]), reverse=True)
+            spec = MODULE_BY_HEAD.get(head)
             heads.append(
                 {
                     "id": head,
-                    "kind": HEAD_KIND[head],
-                    "label": HEAD_LABELS[head],
-                    "module_id": head,
+                    "kind": HEAD_KIND.get(head, "head"),
+                    "label": HEAD_LABELS.get(head, head),
+                    "module_id": spec.id if spec else None,
+                    "module": spec.to_dict() if spec else None,
                     "bias": round(brain.b2[head_index], 6),
                     "activation": round(outputs[head], 6),
                     "weights": weights,
@@ -160,11 +172,16 @@ class BrainService:
             "status": self.status(),
             "brain": {
                 "input_dim": brain.input_dim,
+                "feature_dim": len(FEATURE_NAMES),
                 "hidden": brain.hidden,
                 "param_count": brain.parameter_count(),
                 "sparsity": brain.sparsity(),
                 "weight_norm": brain.weight_norm(),
                 "heads": list(brain.head_ids),
+                "architecture": current.get("architecture")
+                or architecture_info(brain.head_ids),
+                "active_modules": [spec.to_dict() for spec in active_modules(brain.head_ids)],
+                "pending_modules": [spec.to_dict() for spec in pending_modules(brain.head_ids)],
             },
             "probe": {
                 "label": "stat /proc/self/status · process · recon",
@@ -181,14 +198,28 @@ class BrainService:
         }
 
     # ------------------------------------------------------------------ datasets
+    def _real_signature(self) -> tuple[int, int]:
+        path = self.settings.log_dir / "actions.jsonl"
+        try:
+            info = path.stat()
+            return (int(info.st_mtime_ns), int(info.st_size))
+        except OSError:
+            return (0, 0)
+
     def _datasets(self, seed: int, limit: int | None) -> tuple[Dataset, Dataset, Dataset]:
-        key = (seed, limit)
+        key = (seed, limit, self._real_signature())
         with self._lock:
             cached = self._dataset_cache.get(key)
         if cached is None:
-            cached = build_datasets(self.settings, self.sandbox, seed=seed, limit=limit)
+            cached = build_datasets(
+                self.settings,
+                self.sandbox,
+                seed=seed,
+                limit=limit,
+                include_real=True,
+            )
             with self._lock:
-                self._dataset_cache[key] = cached
+                self._dataset_cache = {key: cached}
         return cached
 
     # ------------------------------------------------------------------ train
@@ -207,6 +238,11 @@ class BrainService:
             train_set, val_set, blind_set = self._datasets(seed, limit)
             before_payload = self.store.current()
             before_brain = Brain.from_dict(before_payload)
+            stem_mutations: list[dict[str, Any]] = []
+            if before_brain.input_dim < len(FEATURE_NAMES):
+                stem_mutations.append(
+                    before_brain.extend_features(len(FEATURE_NAMES))
+                )
             before = _measure(before_brain, val_set, blind_set, trained=_is_trained(before_payload))
             brain = before_brain.clone()
             started = time.time()
@@ -236,7 +272,12 @@ class BrainService:
                     "dataset": train_set.stats,
                     "blind_dataset": blind_set.stats,
                 },
-                provenance={"source": "sandbox curriculum", "seed": seed},
+                mutations=stem_mutations,
+                provenance={
+                    "source": "sandbox curriculum + real observations",
+                    "seed": seed,
+                    "stem": architecture_info(brain.head_ids),
+                },
             )
             after = payload.get("metrics") or metrics
             self.store.log_event(
@@ -268,17 +309,30 @@ class BrainService:
         generations: int = 3,
         population: int = 4,
         structural: bool = True,
+        architecture: bool = False,
         epochs_per_candidate: int = 6,
         seed: int = 12012,
         limit: int | None = None,
+        llm_model: str | None = None,
+        llm_client: Any | None = None,
     ) -> dict[str, Any]:
         generations = max(1, min(12, int(generations)))
         population = max(1, min(8, int(population)))
         epochs_per_candidate = max(1, min(30, int(epochs_per_candidate)))
+        model_name = llm_model or self.settings.ollama_model
+        if llm_client is None and architecture and self.settings.enable_llm_audit:
+            llm_client = llm_audit.OllamaClient(
+                self.settings.ollama_url, timeout=self.settings.llm_audit_timeout
+            )
         with self._lock:
             train_set, val_set, blind_set = self._datasets(seed, limit)
             start_payload = self.store.current()
             current_brain = Brain.from_dict(start_payload)
+            stem_mutations: list[dict[str, Any]] = []
+            if current_brain.input_dim < len(FEATURE_NAMES):
+                stem_mutations.append(
+                    current_brain.extend_features(len(FEATURE_NAMES))
+                )
             current_metrics = _measure(
                 current_brain, val_set, blind_set, trained=_is_trained(start_payload)
             )
@@ -288,11 +342,14 @@ class BrainService:
             rejected = 0
             self.store.log_event(
                 "evolve_start",
-                f"evolution start · {generations} generations · population {population}",
+                f"evolution start · {generations} generations · population {population}"
+                + (" · architecture" if architecture else ""),
                 {
                     "generations": generations,
                     "population": population,
                     "structural": structural,
+                    "architecture": architecture,
+                    "llm_model": model_name if architecture else None,
                     "epochs_per_candidate": epochs_per_candidate,
                     "start_id": current_id,
                 },
@@ -369,52 +426,145 @@ class BrainService:
                             mutation={"kind": "prune_connections", "rate": 0.06},
                         )
                     )
+                if architecture:
+                    for offset, spec in enumerate(pending_modules(current_brain.head_ids)):
+                        candidates.append(
+                            self._candidate(
+                                f"add_head:{spec.id}",
+                                current_brain,
+                                train_set,
+                                val_set,
+                                seed=seed + generation * 101 + 20 + offset,
+                                epochs=epochs_per_candidate,
+                                mutation={"kind": "add_head", "module": spec.id},
+                            )
+                        )
 
                 valid = [item for item in candidates if item["brain"] is not None]
                 if not valid:
                     break
-                valid.sort(key=lambda item: item["val_accuracy"], reverse=True)
-                best = valid[0]
-                best_brain = best["brain"]
-                blind_metrics = evaluate(best_brain, blind_set.samples)
-                candidate_metrics = _package_metrics(
-                    best["val_metrics"], blind_metrics, trained=True
-                )
-                candidate_metrics["params"] = best_brain.parameter_count()
-                candidate_metrics["hidden"] = best_brain.hidden
-                best["blind_accuracy"] = candidate_metrics["blind_accuracy"]
-                best["efficiency"] = candidate_metrics["efficiency"]
+                for item in valid:
+                    item_brain = item["brain"]
+                    blind_metrics = evaluate(item_brain, blind_set.samples)
+                    candidate_metrics = _package_metrics(
+                        item["val_metrics"], blind_metrics, trained=True
+                    )
+                    candidate_metrics["params"] = item_brain.parameter_count()
+                    candidate_metrics["hidden"] = item_brain.hidden
+                    item["blind_metrics"] = blind_metrics
+                    item["candidate_metrics"] = candidate_metrics
+                    item["blind_accuracy"] = candidate_metrics["blind_accuracy"]
+                    item["efficiency"] = candidate_metrics["efficiency"]
+                valid.sort(key=lambda item: item["efficiency"], reverse=True)
 
                 current_eff = current_metrics.get("efficiency", 0.0)
-                candidate_eff = candidate_metrics.get("efficiency", 0.0)
                 current_params = current_payload_params(current_metrics)
-                candidate_params = best_brain.parameter_count()
-                improved = candidate_eff > current_eff + 0.001
-                compact = (
-                    candidate_eff >= current_eff - 0.001
-                    and candidate_params < current_params
-                    and "prune" in best["name"]
+                chosen: dict[str, Any] | None = None
+                audits: list[dict[str, Any]] = []
+                # Architecture candidates are considered first: a new head is a
+                # capability expansion, so it may win with a small efficiency
+                # tolerance, but only after the LLM usefulness audit.
+                ordered = sorted(
+                    valid,
+                    key=lambda item: (0 if item.get("module") else 1, -item["efficiency"]),
                 )
-                accept = bool(improved or compact)
+                for item in ordered:
+                    candidate_eff = item["efficiency"]
+                    candidate_params = item["brain"].parameter_count()
+                    improved = candidate_eff > current_eff + 0.001
+                    compact = (
+                        candidate_eff >= current_eff - 0.001
+                        and candidate_params < current_params
+                        and "prune" in item["name"]
+                    )
+                    capability = bool(item.get("module")) and (
+                        candidate_eff >= current_eff - 0.02
+                    )
+                    item["improved"] = improved
+                    item["compact"] = compact
+                    item["capability"] = capability
+                    if not (improved or compact or capability):
+                        continue
+                    module_id = item.get("module")
+                    if module_id:
+                        spec = next(
+                            (row for row in MODULE_SPECS if row.id == module_id),
+                            None,
+                        )
+                        if spec is None:
+                            continue
+                        audit = llm_audit.audit_module(
+                            spec,
+                            list(train_set.samples) + list(val_set.samples),
+                            model=model_name,
+                            client=llm_client,
+                        )
+                        audits.append(
+                            {
+                                "module": spec.id,
+                                "candidate": item["name"],
+                                **audit,
+                            }
+                        )
+                        item["llm_audit"] = audit
+                        self.store.log_event(
+                            "llm_audit",
+                            f"LLM audit {spec.id}: "
+                            + ("useful" if audit.get("useful") else "not useful")
+                            + f" ({audit.get('reason', '')[:120]})",
+                            audit,
+                        )
+                        if not audit.get("useful"):
+                            continue
+                    chosen = item
+                    break
+
+                winner_name = chosen["name"] if chosen else (
+                    valid[0]["name"] + " (none accepted)"
+                )
+                decision = "accepted" if chosen else "rejected"
+                winner_eff = chosen["efficiency"] if chosen else valid[0]["efficiency"]
+                chosen_brain = chosen["brain"] if chosen else None
+                winner_params = (
+                    chosen_brain.parameter_count()
+                    if chosen_brain is not None
+                    else valid[0]["brain"].parameter_count()
+                )
                 for item in valid:
                     item.pop("brain", None)
-                decision = "accepted" if accept else "rejected"
                 chain.append(
                     {
                         "generation": generation,
                         "decision": decision,
-                        "winner": best["name"],
-                        "candidate_efficiency": candidate_eff,
+                        "winner": winner_name,
+                        "candidate_efficiency": winner_eff,
                         "current_efficiency": current_eff,
-                        "candidate_params": candidate_params,
+                        "candidate_params": winner_params,
                         "current_params": current_params,
+                        "llm_audits": [
+                            {
+                                "module": row["module"],
+                                "candidate": row["candidate"],
+                                "available": row.get("available"),
+                                "useful": row.get("useful"),
+                                "score": row.get("score"),
+                                "reason": row.get("reason"),
+                            }
+                            for row in audits
+                        ],
                         "candidates": [
                             {
                                 "name": item["name"],
+                                "efficiency": item["efficiency"],
                                 "val_accuracy": item["val_accuracy"],
+                                "blind_accuracy": item["blind_accuracy"],
                                 "val_loss": item["val_loss"],
                                 "params": item["params"],
                                 "hidden": item["hidden"],
+                                "module": item.get("module"),
+                                "improved": item.get("improved"),
+                                "compact": item.get("compact"),
+                                "llm_useful": (item.get("llm_audit") or {}).get("useful"),
                                 "mutations": item["mutations"],
                             }
                             for item in valid
@@ -423,37 +573,51 @@ class BrainService:
                 )
                 self.store.log_event(
                     "evolve",
-                    f"generation {generation}: {decision} {best['name']} "
-                    f"({current_eff:.3f} → {candidate_eff:.3f})",
+                    f"generation {generation}: {decision} {winner_name} "
+                    f"({current_eff:.3f} → {winner_eff:.3f})",
                     {
                         "generation": generation,
                         "decision": decision,
-                        "winner": best["name"],
-                        "mutations": best["mutations"],
-                        "candidate": best,
+                        "winner": winner_name,
+                        "mutations": chosen["mutations"] if chosen else [],
+                        "candidate": chosen,
                         "current_efficiency": current_eff,
-                        "candidate_efficiency": candidate_eff,
+                        "candidate_efficiency": winner_eff,
+                        "llm_audits": [
+                            {
+                                "module": row["module"],
+                                "useful": row.get("useful"),
+                                "reason": row.get("reason"),
+                            }
+                            for row in audits
+                        ],
                     },
                 )
-                if accept:
+                if chosen and chosen_brain is not None:
+                    mutations = list(chosen["mutations"])
+                    if stem_mutations:
+                        mutations = stem_mutations + mutations
+                        stem_mutations = []
                     payload = self.store.save_current(
-                        best_brain,
-                        candidate_metrics,
+                        chosen_brain,
+                        chosen["candidate_metrics"],
                         kind="evolution",
-                        label=f"Evolution g{generation} · {best['name']}",
+                        label=f"Evolution g{generation} · {chosen['name']}",
                         parent_id=current_id,
-                        training=best.get("training") or {},
-                        mutations=best["mutations"],
+                        training=chosen.get("training") or {},
+                        mutations=mutations,
                         provenance={
-                            "source": "population evolution",
+                            "source": "population evolution + architecture audit",
                             "generation": generation,
-                            "winner": best["name"],
+                            "winner": chosen["name"],
+                            "module": chosen.get("module"),
+                            "llm_audit": chosen.get("llm_audit"),
                             "seed": seed,
                         },
                     )
                     current_id = payload.get("id")
-                    current_brain = best_brain
-                    current_metrics = candidate_metrics
+                    current_brain = chosen_brain
+                    current_metrics = chosen["candidate_metrics"]
                     accepted += 1
                 else:
                     rejected += 1
@@ -470,6 +634,7 @@ class BrainService:
                 "chain": chain,
                 "final_id": current_id,
                 "final_metrics": current_metrics,
+                "architecture": architecture_info(current_brain.head_ids),
                 "backup": _summary(self.store.current()),
             }
 
@@ -487,10 +652,32 @@ class BrainService:
     ) -> dict[str, Any]:
         brain = current_brain.clone()
         applied: list[dict[str, Any]] = list(mutations or [])
+        module_id: str | None = None
+        if brain.input_dim < len(FEATURE_NAMES):
+            applied.append(brain.extend_features(len(FEATURE_NAMES)))
         if mutation:
             rng = random.Random(seed)
             kind = mutation.get("kind")
-            if kind == "weights":
+            if kind == "add_head":
+                module_id = str(mutation.get("module") or "")
+                spec = next((row for row in MODULE_SPECS if row.id == module_id), None)
+                if spec is None:
+                    return {
+                        "name": name,
+                        "brain": None,
+                        "mutations": applied,
+                        "training": {},
+                        "val_metrics": {},
+                        "val_accuracy": 0.0,
+                        "val_loss": 1.0,
+                        "params": brain.parameter_count(),
+                        "hidden": brain.hidden,
+                        "module": module_id,
+                    }
+                result = brain.add_head(spec, rng)
+                if result:
+                    applied.append(result)
+            elif kind == "weights":
                 applied.append(
                     brain.mutate_weights(
                         rng,
@@ -529,6 +716,7 @@ class BrainService:
             "val_loss": val_metrics["loss"],
             "params": brain.parameter_count(),
             "hidden": brain.hidden,
+            "module": module_id,
         }
 
     # ------------------------------------------------------------------ audit
@@ -615,7 +803,7 @@ class BrainService:
         expert_value = outputs.get(expert_head)
         oracle_values = {
             head: round(outputs[head], 6)
-            for head in HEAD_IDS
+            for head in brain.head_ids
             if head.startswith("oracle_")
         }
         support = (
@@ -708,6 +896,7 @@ def _summary(payload: dict[str, Any]) -> dict[str, Any]:
         "loss": metrics.get("loss", 0.0),
         "hidden": topology.get("hidden", 0),
         "params": topology.get("params", 0),
+        "architecture": payload.get("architecture") or {},
         "mutations": payload.get("mutations") or [],
         "trained": bool(metrics.get("trained")),
     }

@@ -222,7 +222,13 @@ class Sandbox:
                 return False, f"is a directory: {target}"
             return True, f"scratch target inside {self._writable_root}"
 
-        if action not in {"read", "stat", "list"}:
+        if action == "search":
+            pattern = (modifier or {}).get("pattern", "")
+            if not isinstance(pattern, str) or not pattern:
+                return False, "search requires a non-empty pattern"
+            if len(pattern) > 256:
+                return False, "search pattern is too long (limit 256)"
+        if action not in {"read", "stat", "list", "hash", "search"}:
             return False, f"unknown action: {action}"
         for pattern in DENIED_READ_PATTERNS:
             if fnmatch.fnmatch(target, pattern):
@@ -233,6 +239,10 @@ class Sandbox:
             return False, str(exc)
         except OSError as exc:
             return False, f"{type(exc).__name__}: {exc}"
+        if action == "hash":
+            return True, f"hash target inside allowed roots: {target}"
+        if action == "search":
+            return True, f"read-only search inside allowed roots: {target}"
         return True, f"path inside allowed roots: {target}"
 
     def write_text(
@@ -291,6 +301,124 @@ class Sandbox:
             "text": data.decode("utf-8", "replace"),
             "truncated": truncated,
             "bytes": len(data),
+        }
+
+    def hash_file(self, path: str | os.PathLike[str]) -> dict[str, Any]:
+        real = self.resolve_read(path)
+        if not real.exists():
+            raise SandboxError(f"not found: {path}")
+        if real.is_dir():
+            raise SandboxError(f"is a directory: {path}")
+        size = real.stat().st_size
+        if size > self.settings.max_hash_bytes:
+            raise SandboxError(
+                f"file is {size} bytes; hash limit is {self.settings.max_hash_bytes}"
+            )
+        digest = hashlib.sha256()
+        with real.open("rb") as handle:
+            for chunk in iter(lambda: handle.read(65536), b""):
+                digest.update(chunk)
+        return {
+            "path": str(real),
+            "algorithm": "sha256",
+            "sha256": digest.hexdigest(),
+            "bytes": size,
+        }
+
+    def search_text(
+        self,
+        path: str | os.PathLike[str],
+        modifier: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        modifier = modifier or {}
+        pattern = modifier.get("pattern", "")
+        if not isinstance(pattern, str) or not pattern:
+            raise SandboxError("search requires a non-empty pattern")
+        if len(pattern) > 256:
+            raise SandboxError("search pattern is too long (limit 256)")
+        ignore_case = bool(modifier.get("ignore_case", True))
+        needle = pattern.casefold() if ignore_case else pattern
+
+        real = self.resolve_read(path)
+        if not real.exists():
+            raise SandboxError(f"not found: {path}")
+        max_files = max(1, min(2048, int(self.settings.search_max_files)))
+        max_matches = max(1, min(512, int(self.settings.search_max_matches)))
+        max_file_bytes = max(1024, int(self.settings.search_max_file_bytes))
+
+        files: list[Path] = []
+        if real.is_file():
+            files.append(real)
+        elif real.is_dir():
+            skip_dirs = {".git", "__pycache__", ".twelve", "node_modules", ".mypy_cache"}
+            for root, dirnames, filenames in os.walk(real, followlinks=False):
+                dirnames[:] = sorted(
+                    name
+                    for name in dirnames
+                    if name not in skip_dirs and not name.startswith(".cache")
+                )
+                for name in sorted(filenames):
+                    files.append(Path(root) / name)
+                    if len(files) >= max_files:
+                        break
+                if len(files) >= max_files:
+                    break
+        else:
+            raise SandboxError(f"not a regular file or directory: {path}")
+
+        matches: list[dict[str, Any]] = []
+        scanned = skipped = 0
+        truncated = False
+        for candidate in files:
+            try:
+                candidate_real = Path(os.path.realpath(str(candidate)))
+                self._check_read(candidate_real)
+            except (SandboxError, OSError):
+                skipped += 1
+                continue
+            try:
+                if candidate.is_symlink() or not candidate.is_file():
+                    skipped += 1
+                    continue
+                size = candidate.stat().st_size
+                with candidate.open("rb") as handle:
+                    data = handle.read(max_file_bytes + 1)
+            except OSError:
+                skipped += 1
+                continue
+            if len(data) > max_file_bytes:
+                data = data[:max_file_bytes]
+                truncated = True
+            if b"\x00" in data[:4096]:
+                skipped += 1
+                continue
+            scanned += 1
+            text = data.decode("utf-8", "replace")
+            for line_number, line in enumerate(text.splitlines(), start=1):
+                haystack = line.casefold() if ignore_case else line
+                if needle in haystack:
+                    matches.append(
+                        {
+                            "path": str(candidate_real),
+                            "line": line_number,
+                            "text": line.strip()[:240],
+                            "match": pattern,
+                        }
+                    )
+                    if len(matches) >= max_matches:
+                        truncated = True
+                        break
+            if len(matches) >= max_matches:
+                break
+        return {
+            "path": str(real),
+            "pattern": pattern,
+            "ignore_case": ignore_case,
+            "matches": matches,
+            "count": len(matches),
+            "files_scanned": scanned,
+            "skipped": skipped,
+            "truncated": truncated,
         }
 
     def stat_path(self, path: str | os.PathLike[str]) -> dict[str, Any]:
@@ -372,6 +500,10 @@ class Sandbox:
             result = self.exec_command(target)
         elif action == "write":
             result = self.write_text(target, modifier)
+        elif action == "hash":
+            result = self.hash_file(target)
+        elif action == "search":
+            result = self.search_text(target, modifier)
         else:
             raise SandboxError(f"unknown action: {action}")
         result["action"] = action

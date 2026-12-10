@@ -66,6 +66,10 @@ class Settings:
 
     max_read_bytes: int = _env_int("TWELVE_MAX_READ_BYTES", 1_048_576)
     max_write_bytes: int = _env_int("TWELVE_MAX_WRITE_BYTES", 65_536)
+    max_hash_bytes: int = _env_int("TWELVE_MAX_HASH_BYTES", 67_108_864)
+    search_max_files: int = _env_int("TWELVE_SEARCH_MAX_FILES", 256)
+    search_max_matches: int = _env_int("TWELVE_SEARCH_MAX_MATCHES", 64)
+    search_max_file_bytes: int = _env_int("TWELVE_SEARCH_MAX_FILE_BYTES", 262_144)
     brain_seed: int = _env_int("TWELVE_BRAIN_SEED", 12012)
     max_graph_nodes: int = _env_int("TWELVE_MAX_GRAPH_NODES", 2500)
     fs_max_depth: int = _env_int("TWELVE_FS_MAX_DEPTH", 4)
@@ -75,6 +79,11 @@ class Settings:
     exec_timeout_seconds: float = float(os.environ.get("TWELVE_EXEC_TIMEOUT", "8"))
     exec_max_output: int = _env_int("TWELVE_EXEC_MAX_OUTPUT", 65536)
     enable_exec: bool = _env_bool("TWELVE_ENABLE_EXEC", True)
+
+    ollama_url: str = os.environ.get("TWELVE_OLLAMA_URL", "http://127.0.0.1:11434")
+    ollama_model: str = os.environ.get("TWELVE_OLLAMA_MODEL", "phi3:latest")
+    llm_audit_timeout: float = float(os.environ.get("TWELVE_LLM_AUDIT_TIMEOUT", "90"))
+    enable_llm_audit: bool = _env_bool("TWELVE_ENABLE_LLM_AUDIT", True)
 
     def ensure_dirs(self) -> None:
         for path in (

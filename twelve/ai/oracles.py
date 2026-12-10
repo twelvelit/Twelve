@@ -236,14 +236,61 @@ class ChainOracle(Oracle):
         )
 
 
-def default_oracles() -> list[Oracle]:
-    return [
+class CostOracle(Oracle):
+    """Architectural module: cheap atomic work vs expensive/mutating work."""
+
+    id = "oracle_cost"
+    name = "Cost Oracle"
+    target = "cost_class"
+    description = (
+        "Classifies a primitive as cheap/atomic or expensive/mutating before it "
+        "runs. Advisory only; it never blocks an action."
+    )
+    version = "0.1.0"
+    weight = 0.10
+
+    def predict(self, hypothesis: Hypothesis, context: AnalysisContext) -> OraclePrediction:
+        action = hypothesis.action.action
+        node = _target_node(hypothesis, context)
+        size = 0
+        if node is not None:
+            try:
+                size = int(node.features.get("size") or 0)
+            except (TypeError, ValueError):
+                size = 0
+        if action in {"stat", "hash"}:
+            cost, score = "cheap", 1.0
+        elif action in {"read", "write", "list"} and size <= 262_144:
+            cost, score = "bounded", 0.75
+        elif action == "search":
+            cost, score = "bounded", 0.55
+        elif action == "exec":
+            cost, score = "expensive", 0.25
+        else:
+            cost, score = "unknown", 0.4
+        return OraclePrediction(
+            oracle_id=self.id,
+            target=hypothesis.action.target,
+            value={"class": cost, "bytes": size},
+            confidence=0.8,
+            rationale=f"cost class '{cost}' for action '{action}'",
+            details={"action": action, "size": size},
+            score=score,
+        )
+
+
+def default_oracles(module_ids: set[str] | None = None) -> list[Oracle]:
+    oracles: list[Oracle] = [
         ApplicabilityOracle(),
         ExitCodeOracle(),
         GraphDeltaOracle(),
         SimilarityOracle(),
         ChainOracle(),
     ]
+    module_ids = module_ids or set()
+    if "oracle_cost" in module_ids:
+        oracles.append(CostOracle())
+    return oracles
 
 
 def _target_node(hypothesis: Hypothesis, context: AnalysisContext) -> Node | None:

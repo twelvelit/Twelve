@@ -7,7 +7,9 @@ import time
 from pathlib import Path
 from typing import Any
 
+from ..architecture import architecture_info
 from ..config import Settings
+from .features import BASE_FEATURE_DIM
 from .network import MODEL_VERSION, Brain
 
 
@@ -39,7 +41,12 @@ class BrainStore:
             golden_path = self.backups_dir / f"{GOLDEN_ID}.json"
             created = False
             if not golden_path.exists():
-                brain = Brain(seed=self.settings.brain_seed)
+                # Golden Base v1 keeps the original 52-feature stem even when
+                # later primitives extend the live feature schema. Training a
+                # clone appends zero columns and saves a new immutable backup.
+                brain = Brain(
+                    input_dim=BASE_FEATURE_DIM, seed=self.settings.brain_seed
+                )
                 payload = self._payload(
                     GOLDEN_ID,
                     brain,
@@ -71,11 +78,24 @@ class BrainStore:
                 )
 
     # ------------------------------------------------------------------ read
+    def _normalise(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """Derive architecture metadata for payloads created before arch-1.
+
+        Old Golden Base / training backups only carry ``topology.heads``. They
+        remain immutable on disk; the read path adds the derived view so the
+        API and UI show the same architecture object for every lineage.
+        """
+        if payload and not payload.get("architecture"):
+            heads = (payload.get("topology") or {}).get("heads") or []
+            if heads:
+                payload["architecture"] = architecture_info(heads)
+        return payload
+
     def current(self) -> dict[str, Any]:
         with self._lock:
             if not self.current_path.exists():
                 self._ensure_initial()
-            return self._read_json(self.current_path)
+            return self._normalise(self._read_json(self.current_path))
 
     def current_brain(self) -> Brain:
         return Brain.from_dict(self.current())
@@ -84,14 +104,14 @@ class BrainStore:
         path = self.backups_dir / f"{GOLDEN_ID}.json"
         if not path.exists():
             return {}
-        return self._read_json(path)
+        return self._normalise(self._read_json(path))
 
     def get_backup(self, backup_id: str) -> dict[str, Any]:
         self._validate_id(backup_id)
         path = self.backups_dir / f"{backup_id}.json"
         if not path.exists():
             raise FileNotFoundError(backup_id)
-        return self._read_json(path)
+        return self._normalise(self._read_json(path))
 
     def list_backups(self) -> list[dict[str, Any]]:
         with self._lock:
@@ -122,6 +142,12 @@ class BrainStore:
                         "hidden": topology.get("hidden", 0),
                         "params": topology.get("params", 0),
                         "sparsity": topology.get("sparsity", 0.0),
+                        "architecture": (
+                            payload.get("architecture")
+                            or architecture_info(
+                                (payload.get("topology") or {}).get("heads") or []
+                            )
+                        ),
                         "mutations": payload.get("mutations") or [],
                     }
                 )
@@ -259,6 +285,7 @@ class BrainStore:
             "created_at": time.time(),
             "parent_id": parent_id,
             "model_version": MODEL_VERSION,
+            "architecture": architecture_info(brain.head_ids),
             "topology": {
                 "input_dim": brain.input_dim,
                 "hidden": brain.hidden,

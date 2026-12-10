@@ -126,4 +126,15 @@ def _summarize(result: dict[str, Any]) -> dict[str, Any]:
             "timed_out": result.get("timed_out"),
             "truncated": result.get("truncated"),
         }
+    if action == "hash":
+        return {
+            "sha256": result.get("sha256"),
+            "bytes": result.get("bytes"),
+        }
+    if action == "search":
+        return {
+            "count": result.get("count"),
+            "files_scanned": result.get("files_scanned"),
+            "truncated": result.get("truncated"),
+        }
     return {}

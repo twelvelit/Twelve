@@ -6,6 +6,8 @@ import sys
 from dataclasses import replace
 from typing import Sequence
 
+from .actions import ActionExecutor
+from .agent import AgentWorkflow
 from .ai.engine import ExpertSystem
 from .brain.service import BrainService
 from .builder import GraphBuilder
@@ -20,7 +22,7 @@ def build_parser() -> argparse.ArgumentParser:
         prog="twelve",
         description="Twelve — Phase 1 OS graph skeleton",
     )
-    parser.add_argument("--version", action="version", version="twelve 0.1.0")
+    parser.add_argument("--version", action="version", version="twelve 0.2.0")
     sub = parser.add_subparsers(dest="command")
 
     serve_parser = sub.add_parser("serve", help="start the web UI and API")
@@ -35,7 +37,9 @@ def build_parser() -> argparse.ArgumentParser:
     _add_scan_args(snap_parser)
 
     action_parser = sub.add_parser("action", help="run a sandboxed primitive")
-    action_parser.add_argument("action", choices=["read", "stat", "list", "exec", "write"])
+    action_parser.add_argument(
+        "action", choices=["read", "stat", "list", "exec", "write", "hash", "search"]
+    )
     action_parser.add_argument("target", help="path or allow-listed command")
     action_parser.add_argument("--modifier", default="{}", help="JSON object")
 
@@ -72,7 +76,24 @@ def build_parser() -> argparse.ArgumentParser:
     brain_evolve_parser.add_argument("--seed", type=int, default=default_settings.brain_seed)
     brain_evolve_parser.add_argument("--limit", type=int, default=None)
     brain_evolve_parser.add_argument("--no-structural", action="store_true")
+    brain_evolve_parser.add_argument(
+        "--architecture",
+        action="store_true",
+        help="include architectural module candidates (LLM-audited)",
+    )
+    brain_evolve_parser.add_argument(
+        "--llm-model", default=None, help="Ollama model used for the module audit"
+    )
     brain_evolve_parser.add_argument("--json", action="store_true")
+
+    agent_parser = sub.add_parser("agent-run", help="run the bounded agent workflow and write a report")
+    agent_parser.add_argument(
+        "--goal", default="recon", choices=["recon", "privilege", "network", "defense"]
+    )
+    agent_parser.add_argument("--max-steps", type=int, default=5)
+    agent_parser.add_argument("--focus", default=None, help="focus node id")
+    agent_parser.add_argument("--rescan", action="store_true", help="scan before running")
+    agent_parser.add_argument("--json", action="store_true")
 
     brain_backup_parser = sub.add_parser("brain-backup", help="create an immutable manual backup")
     brain_backup_parser.add_argument("--label", default="Manual backup")
@@ -180,6 +201,30 @@ def main(argv: Sequence[str] | None = None) -> int:
                 print(f"hypotheses: {consilium.get('hypotheses', 0)}  agreement: {consilium.get('agreement', 0)}")
             return 0
 
+        if args.command == "agent-run":
+            sandbox = Sandbox(settings)
+            actions = ActionExecutor(settings, sandbox)
+            ai = ExpertSystem(settings, sandbox)
+            store = StateStore(settings)
+            builder = GraphBuilder(settings)
+            workflow = AgentWorkflow(settings, sandbox, actions, ai, store, builder)
+            result = workflow.run(
+                goal=args.goal,
+                max_steps=args.max_steps,
+                focus_node_id=args.focus,
+                rescan=args.rescan,
+            )
+            if getattr(args, "json", False):
+                print(json.dumps(result, ensure_ascii=False, indent=2))
+            else:
+                print(f"agent: {result['goal']} · executed {result['executed']} · "
+                      f"succeeded {result['succeeded']}")
+                for step in result["steps"]:
+                    status = "ok" if step.get("ok") else ("blocked" if not step.get("allowed") else "failed")
+                    print(f"  {step['action']} {step['target']} -> {status}")
+                print(f"report: {result.get('report_path')}")
+            return 0
+
         if args.command == "brain-status":
             brain = _brain(settings)
             payload = {
@@ -238,9 +283,11 @@ def main(argv: Sequence[str] | None = None) -> int:
                 generations=args.generations,
                 population=args.population,
                 structural=not args.no_structural,
+                architecture=getattr(args, "architecture", False),
                 epochs_per_candidate=args.epochs_per_candidate,
                 seed=args.seed,
                 limit=args.limit,
+                llm_model=getattr(args, "llm_model", None),
             )
             if getattr(args, "json", False):
                 print(json.dumps(result, ensure_ascii=False, indent=2))

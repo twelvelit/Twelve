@@ -25,6 +25,7 @@
     evolve_start: "#a78bfa",
     evolve: "#a78bfa",
     evolve_done: "#6ee7b7",
+    llm_audit: "#22d3ee",
     audit: "#6ee7b7",
     backup: "#f59e0b",
     restore: "#fb7185",
@@ -224,6 +225,7 @@
     if (!root || !state.model) return;
     const status = state.model.status || {};
     const topology = status.topology || {};
+    const architecture = status.architecture || {};
     const rows = [
       ["current", status.current_id],
       ["kind", status.kind],
@@ -236,6 +238,9 @@
       ["params", topology.params],
       ["sparsity", num(topology.sparsity, 4)],
       ["weight norm", num(topology.weight_norm, 3)],
+      ["architecture", architecture.version],
+      ["modules", (architecture.modules || []).join(", ") || "none"],
+      ["pending", (architecture.pending || []).join(", ") || "none"],
       ["backups", status.backups],
     ].filter(([, value]) => value !== undefined && value !== null && value !== "");
     root.innerHTML = rows.map(([key, value]) => `
@@ -468,6 +473,7 @@
         <h3>${esc(head.label)}</h3>
       </div>
       <div class="node-sub">${esc(head.kind)} head · ${esc(head.id)}</div>
+      ${head.module ? `<div class="node-sub">module · ${esc(head.module.id)} · ${esc(head.module.description)}</div>` : ""}
       <div class="feature-table" style="margin-top:8px">
         <div class="feature"><span class="k">activation</span><span class="v">${num(head.activation, 4)}</span></div>
         <div class="feature"><span class="k">bias</span><span class="v">${num(head.bias, 4)}</span></div>
@@ -774,12 +780,14 @@
     const epochs = clamp(Math.round(readNumber("brain-epochs", 12)), 1, 200);
     const generations = clamp(Math.round(readNumber("brain-generations", 3)), 1, 12);
     const population = clamp(Math.round(readNumber("brain-population", 4)), 1, 8);
+    const architecture = Boolean($("brain-architecture")?.checked);
     const result = await runOperation("evolution", () => api("/api/brain/evolve", {
       method: "POST",
       body: JSON.stringify({
         generations,
         population,
         structural: true,
+        architecture,
         epochs_per_candidate: clamp(Math.round(epochs / 3), 2, 12),
       }),
     }));

@@ -6,7 +6,7 @@ from typing import Any, Iterable
 from ..model import Graph, Node
 
 
-ALLOWED_ACTIONS = {"read", "stat", "list", "exec", "write"}
+ALLOWED_ACTIONS = {"read", "stat", "list", "exec", "write", "hash", "search"}
 VERDICT_ORDER = {"recommend": 0, "inspect": 1, "low_value": 2, "reject": 3}
 
 

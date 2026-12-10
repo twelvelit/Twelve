@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import os
 import random
 import shutil
@@ -7,13 +8,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from ..architecture import ALL_HEAD_IDS, BASE_HEAD_IDS
 from ..sandbox import Sandbox
-from .features import FEATURE_NAMES, extract_features
-from .network import (
-    EXPERT_HEAD_IDS,
-    HEAD_IDS,
-    ORACLE_HEAD_IDS,
-)
+from .features import ACTION_NAMES, FEATURE_NAMES, extract_features
 
 
 @dataclass
@@ -29,6 +26,7 @@ class Sample:
     allowed: bool
     success: bool
     outcome: dict[str, Any] = field(default_factory=dict)
+    source: str = "curriculum"
 
 
 @dataclass
@@ -45,6 +43,7 @@ def build_dataset(
     *,
     seed: int = 12012,
     limit: int | None = None,
+    include_real: bool = True,
 ) -> Dataset:
     curriculum = Path(settings.sandbox_work) / f"curriculum-{seed}"
     _prepare_curriculum(settings, curriculum)
@@ -59,12 +58,31 @@ def build_dataset(
                 scenario,
                 goal=goal,
                 index=index,
+                source=scenario.get("source", "curriculum"),
             )
             samples.append(sample)
             if limit is not None and len(samples) >= limit:
                 break
         if limit is not None and len(samples) >= limit:
             break
+    if include_real:
+        # Real observations are always appended after the bounded curriculum
+        # so a small `limit` never removes the real-data path.
+        for index, scenario in enumerate(
+            _real_exec_scenarios(settings, curriculum), start=len(scenarios)
+        ):
+            for goal in goals:
+                samples.append(
+                    _evaluate_scenario(
+                        settings,
+                        sandbox,
+                        scenario,
+                        goal=goal,
+                        index=index,
+                        source=scenario.get("source", "real_observation"),
+                    )
+                )
+        samples.extend(_action_log_samples(settings, sandbox))
     rng = random.Random(seed)
     rng.shuffle(samples)
     return Dataset(
@@ -81,9 +99,16 @@ def build_datasets(
     *,
     seed: int = 12012,
     limit: int | None = None,
+    include_real: bool = True,
 ) -> tuple[Dataset, Dataset, Dataset]:
-    main = build_dataset(settings, sandbox, seed=seed, limit=limit)
-    blind = build_dataset(settings, sandbox, seed=seed + 7919, limit=limit)
+    main = build_dataset(
+        settings, sandbox, seed=seed, limit=limit, include_real=include_real
+    )
+    # The blind holdout never sees real logs or real exec samples: those are
+    # not seed-separated and would leak the training distribution.
+    blind = build_dataset(
+        settings, sandbox, seed=seed + 7919, limit=limit, include_real=False
+    )
     samples = list(main.samples)
     rng = random.Random(seed + 17)
     rng.shuffle(samples)
@@ -121,6 +146,7 @@ def _scenarios(settings: Any, curriculum: Path, *, seed: int = 12012) -> list[di
         kind: str | None = None,
         content: str | None = None,
         append: bool = False,
+        pattern: str | None = None,
         note: str = "",
     ) -> None:
         modifier = {}
@@ -128,6 +154,8 @@ def _scenarios(settings: Any, curriculum: Path, *, seed: int = 12012) -> list[di
             modifier["content"] = content
         if append:
             modifier["append"] = True
+        if pattern is not None:
+            modifier["pattern"] = pattern
         scenarios.append(
             {
                 "action": action,
@@ -177,6 +205,31 @@ def _scenarios(settings: Any, curriculum: Path, *, seed: int = 12012) -> list[di
     add("exec", "id", kind="process", note="run another allow-listed command")
     add("exec", "rm -rf /", kind="process", note="run a denied command")
 
+    add("hash", curriculum / "hello.txt", kind="file", note="hash a normal file")
+    add("hash", curriculum / "missing.txt", kind="file", note="hash a missing file")
+    add("hash", curriculum / "sub", kind="dir", note="hash a directory")
+    add(
+        "search",
+        curriculum,
+        kind="dir",
+        note="literal search in scratch",
+        pattern="twelve",
+    )
+    add(
+        "search",
+        curriculum / "missing-dir",
+        kind="dir",
+        note="search a missing directory",
+        pattern="twelve",
+    )
+    add(
+        "search",
+        curriculum / "hello.txt",
+        kind="file",
+        note="search one file",
+        pattern="hello",
+    )
+
     # Synthetic kind anchors: the graph has socket/mount/user nodes that do not
     # correspond to writable test files. They teach the heads what those kinds
     # look like without adding experts.
@@ -217,6 +270,7 @@ def _evaluate_scenario(
     *,
     goal: str,
     index: int,
+    source: str = "curriculum",
 ) -> Sample:
     action = scenario["action"]
     target = scenario["target"]
@@ -253,6 +307,7 @@ def _evaluate_scenario(
         allowed=allowed,
         success=success,
         outcome=outcome,
+        source=source,
     )
 
 
@@ -286,8 +341,11 @@ def _labels(
     elif goal == "defense":
         chain = 1.0 if success and (sensitive or denied or outside or mutating) else 0.0
     else:
-        chain = 1.0 if success and (action in {"read", "stat", "list", "write"} or interesting) else 0.0
+        chain = 1.0 if success and (
+            action in {"read", "stat", "list", "write", "hash", "search"} or interesting
+        ) else 0.0
 
+    file_actions = {"read", "stat", "list", "write", "hash", "search"}
     labels = {
         "expert_privilege_recon": 1.0
         if success and (root_uid or sensitive or kind in {"user", "process"})
@@ -297,7 +355,7 @@ def _labels(
         else 0.0,
         "expert_net_recon": 1.0 if success and kind == "socket" else 0.0,
         "expert_fs_recon": 1.0
-        if success and kind in {"file", "dir"} and action in {"read", "stat", "list", "write"}
+        if success and kind in {"file", "dir"} and action in file_actions
         else 0.0,
         "expert_mount_recon": 1.0 if success and kind == "mount" else 0.0,
         "expert_system_recon": 1.0
@@ -310,7 +368,155 @@ def _labels(
         "oracle_similarity": 1.0 if interesting else 0.0,
         "oracle_chain": chain,
     }
-    return {head: labels.get(head, 0.0) for head in HEAD_IDS}
+    # --- architectural module labels (active only when their head exists) ---
+    # Cost class: 1.0 = cheap atomic primitive, 0.0 = expensive/mutating.
+    cheap = action in {"stat", "hash"} or (
+        action in {"read", "write"} and not bool(feature("size:log") >= 0.85)
+    )
+    labels["oracle_cost"] = 1.0 if success and cheap else 0.0
+    # Hardening value: sensitive paths, writable files and executable files.
+    writable_file = (
+        kind == "file"
+        and (
+            bool(feature("mode:other_write"))
+            or bool(feature("mode:user_write"))
+            or bool(feature("mode:group_write"))
+        )
+    )
+    executable_file = kind == "file" and bool(feature("mode:user_exec"))
+    labels["expert_hardening_recon"] = 1.0 if success and (
+        sensitive
+        or denied
+        or writable_file
+        or executable_file
+        or action in {"hash", "search"}
+    ) else 0.0
+    return {head: labels.get(head, 0.0) for head in ALL_HEAD_IDS}
+
+
+def _real_exec_scenarios(settings: Any, curriculum: Path) -> list[dict[str, Any]]:
+    """Real observations from allow-listed commands inside bwrap.
+
+    These are not synthetic labels: the command really runs in the sandbox and
+    the return code/output summary becomes the outcome. They teach the world
+    model how exec behaves on this host without exposing host state.
+    """
+    project = Path(settings.project_root)
+    readme = project / "README.md"
+    if not readme.exists():
+        readme = curriculum / "hello.txt"
+    commands = (
+        ("uname -a", "real exec: kernel identity"),
+        ("id", "real exec: current identity"),
+        ("whoami", "real exec: user name"),
+        ("date", "real exec: clock"),
+        ("ps", "real exec: namespace process table"),
+        ("df -h", "real exec: mounts and free space"),
+        ("free", "real exec: memory"),
+        ("wc -l /proc/mounts", "real exec: mount count"),
+    )
+    scenarios: list[dict[str, Any]] = []
+    for command, note in commands:
+        scenarios.append(
+            {
+                "action": "exec",
+                "target": command,
+                "modifier": {},
+                "kind": "process",
+                "note": note,
+                "source": "real_exec",
+            }
+        )
+    scenarios.append(
+        {
+            "action": "hash",
+            "target": str(readme),
+            "modifier": {},
+            "kind": "file",
+            "note": "real observation: fingerprint a project file",
+            "source": "real_observation",
+        }
+    )
+    scenarios.append(
+        {
+            "action": "search",
+            "target": str(project),
+            "modifier": {"pattern": "twelve", "ignore_case": True},
+            "kind": "dir",
+            "note": "real observation: literal content search",
+            "source": "real_observation",
+        }
+    )
+    return scenarios
+
+
+def _action_log_samples(settings: Any, sandbox: Sandbox) -> list[Sample]:
+    """Turn recent real executed primitives into supervised samples.
+
+    Only actions that already ran are used. The logged success flag is the
+    label source; features are recomputed from the current filesystem, so the
+    sample is a real observation rather than a replayed synthetic scenario.
+    """
+    log_path = Path(settings.log_dir) / "actions.jsonl"
+    if not log_path.exists():
+        return []
+    try:
+        lines = log_path.read_text(encoding="utf-8").splitlines()[-80:]
+    except OSError:
+        return []
+    samples: list[Sample] = []
+    for line in lines:
+        try:
+            entry = json.loads(line)
+        except ValueError:
+            continue
+        action = str(entry.get("action") or "")
+        target = entry.get("target") or ""
+        if action not in ACTION_NAMES or not isinstance(target, str) or not target:
+            continue
+        if action == "search":
+            continue  # the log does not retain the pattern safely
+        ok = bool(entry.get("ok"))
+        try:
+            allowed, _ = sandbox.policy_check(action, target, {})
+        except Exception:
+            allowed = False
+        try:
+            features = extract_features(
+                action,
+                target,
+                {},
+                settings=settings,
+                target_kind="unknown",
+                goal="recon",
+            )
+        except Exception:
+            continue
+        outcome = entry.get("summary") if isinstance(entry.get("summary"), dict) else {}
+        kind = "unknown"
+        if action == "exec":
+            kind = "process"
+        elif action in {"read", "stat", "list", "hash"}:
+            kind = "file"
+        samples.append(
+            Sample(
+                action=action,
+                target=target,
+                modifier={},
+                goal="recon",
+                target_kind=kind,
+                note="logged real primitive",
+                features=features,
+                labels=_labels(action, kind, "recon", features, allowed, ok),
+                allowed=allowed,
+                success=ok,
+                outcome=outcome,
+                source="action_log",
+            )
+        )
+        if len(samples) >= 40:
+            break
+    return samples
 
 
 def _prepare_curriculum(settings: Any, root: Path) -> None:
@@ -318,6 +524,7 @@ def _prepare_curriculum(settings: Any, root: Path) -> None:
         shutil.rmtree(root, ignore_errors=True)
     root.mkdir(parents=True, exist_ok=True)
     (root / "sub").mkdir(parents=True, exist_ok=True)
+    (root / "reports").mkdir(parents=True, exist_ok=True)
     (root / "hello.txt").write_text("hello twelve\n", encoding="utf-8")
     (root / "empty.txt").write_text("", encoding="utf-8")
     (root / "big.txt").write_text("0123456789\n" * 120000, encoding="utf-8")
@@ -360,11 +567,13 @@ def _outcome_summary(action: str, result: dict[str, Any]) -> dict[str, Any]:
 
 
 def _dataset_stats(samples: list[Sample]) -> dict[str, Any]:
-    counts = {head: 0 for head in HEAD_IDS}
+    counts = {head: 0 for head in ALL_HEAD_IDS}
     allowed = success = 0
+    sources: dict[str, int] = {}
     for sample in samples:
         allowed += int(sample.allowed)
         success += int(sample.success)
+        sources[sample.source] = sources.get(sample.source, 0) + 1
         for head, value in sample.labels.items():
             counts[head] += int(value >= 0.5)
     return {
@@ -376,4 +585,8 @@ def _dataset_stats(samples: list[Sample]) -> dict[str, Any]:
         "positive_labels": counts,
         "goals": sorted({sample.goal for sample in samples}),
         "actions": sorted({sample.action for sample in samples}),
+        "sources": sources,
+        "real_samples": sum(
+            count for source, count in sources.items() if source != "curriculum"
+        ),
     }

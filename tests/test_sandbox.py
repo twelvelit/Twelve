@@ -118,6 +118,44 @@ class SandboxTests(unittest.TestCase):
         self.assertEqual(result["returncode"], 0, result)
         self.assertIn("Linux", result["stdout"])
 
+    def test_hash_file_is_sha256_and_bounded(self) -> None:
+        path = self.root / "hash.txt"
+        path.write_text("twelve\n", encoding="utf-8")
+        result = self.sandbox.hash_file(path)
+        self.assertEqual(result["algorithm"], "sha256")
+        self.assertEqual(len(result["sha256"]), 64)
+        self.assertEqual(result["bytes"], 7)
+        with self.assertRaises(SandboxError):
+            self.sandbox.hash_file(self.root / "missing.txt")
+        with self.assertRaises(SandboxError):
+            self.sandbox.hash_file("/etc/passwd")
+
+    def test_search_is_literal_read_only_and_policy_gated(self) -> None:
+        (self.root / "a.txt").write_text("hello TWELVE\nbye\n", encoding="utf-8")
+        (self.root / "sub").mkdir()
+        (self.root / "sub" / "b.txt").write_text("twelve nested\n", encoding="utf-8")
+        result = self.sandbox.search_text(
+            self.root, {"pattern": "twelve", "ignore_case": True}
+        )
+        self.assertGreaterEqual(result["count"], 2)
+        paths = {match["path"] for match in result["matches"]}
+        self.assertIn(str(self.root / "a.txt"), paths)
+        self.assertIn(str(self.root / "sub" / "b.txt"), paths)
+        allowed, _ = self.sandbox.policy_check(
+            "search", str(self.root), {"pattern": "twelve"}
+        )
+        self.assertTrue(allowed)
+        allowed, reason = self.sandbox.policy_check("search", str(self.root), {})
+        self.assertFalse(allowed, reason)
+        with self.assertRaises(SandboxError):
+            self.sandbox.search_text("/etc", {"pattern": "root"})
+
+    def test_search_skips_symlink_escape(self) -> None:
+        (self.root / "inside.txt").write_text("safe marker\n", encoding="utf-8")
+        (self.root / "escape").symlink_to("/etc/passwd")
+        result = self.sandbox.search_text(self.root, {"pattern": "root"})
+        self.assertTrue(all(match["path"] != "/etc/passwd" for match in result["matches"]))
+
 
 if __name__ == "__main__":
     unittest.main()

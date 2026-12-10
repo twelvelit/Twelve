@@ -721,6 +721,11 @@
         content: $("action-content")?.value ?? "",
         append: Boolean($("action-append")?.checked),
       };
+    } else if (action === "search") {
+      modifier = {
+        pattern: $("action-content")?.value || "twelve",
+        ignore_case: true,
+      };
     }
     setLog(`${action} ${target}`);
     try {
