@@ -33,6 +33,7 @@ class BrainTests(unittest.TestCase):
             project_root=self.root,
             runtime_dir=self.root / ".twelve",
             snapshot_dir=self.root / ".twelve" / "snapshots",
+            delta_dir=self.root / ".twelve" / "deltas",
             log_dir=self.root / ".twelve" / "logs",
             sandbox_work=self.root / ".twelve" / "sandbox" / "work",
             brain_dir=self.root / ".twelve" / "brain",
@@ -168,7 +169,8 @@ class BrainTests(unittest.TestCase):
 
     # ---------------------------------------------------------- architecture
     def test_feature_stem_extension_appends_without_shifting_base(self) -> None:
-        self.assertEqual(len(FEATURE_NAMES), 58)
+        self.assertGreaterEqual(len(FEATURE_NAMES), 58)
+        self.assertEqual(len(FEATURE_NAMES), 80)
         self.assertEqual(FEATURE_NAMES[0], "action:read")
         self.assertEqual(FEATURE_NAMES[BASE_FEATURE_DIM - 1], "goal:defense")
         self.assertEqual(FEATURE_NAMES[52], "action:hash")
@@ -284,14 +286,18 @@ class BrainTests(unittest.TestCase):
         self.assertTrue(
             any(audit["module"] for row in result["chain"] for audit in row["llm_audits"])
         )
-        self.assertIn(
-            "oracle_cost", current["topology"]["heads"]
-        )
+        modules = current["architecture"]["modules"]
+        self.assertTrue(modules)
+        for module_id in modules:
+            spec = MODULE_BY_ID[module_id]
+            self.assertIn(spec.head_id, current["topology"]["heads"])
         system = ExpertSystem(self.settings, self.sandbox)
         self.assertGreaterEqual(len(system.experts), 6)
         self.assertGreaterEqual(len(system.oracles), 6)
         module_ids = {node["id"] for node in system.module_graph()["nodes"]}
-        self.assertIn("oracle_oracle_cost", module_ids)
+        self.assertTrue(
+            any(module_id in node_id for module_id in modules for node_id in module_ids)
+        )
         self.brain.restore(GOLDEN_ID)
         system._refresh_registry()
         self.assertEqual(len(system.experts), 6)

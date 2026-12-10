@@ -42,6 +42,7 @@ class Settings:
     project_root: Path = PROJECT_ROOT
     runtime_dir: Path = field(default_factory=lambda: PROJECT_ROOT / ".twelve")
     snapshot_dir: Path = field(default_factory=lambda: PROJECT_ROOT / ".twelve" / "snapshots")
+    delta_dir: Path = field(default_factory=lambda: PROJECT_ROOT / ".twelve" / "deltas")
     log_dir: Path = field(default_factory=lambda: PROJECT_ROOT / ".twelve" / "logs")
     sandbox_work: Path = field(default_factory=lambda: PROJECT_ROOT / ".twelve" / "sandbox" / "work")
     brain_dir: Path = field(default_factory=lambda: PROJECT_ROOT / ".twelve" / "brain")
@@ -72,6 +73,7 @@ class Settings:
     search_max_file_bytes: int = _env_int("TWELVE_SEARCH_MAX_FILE_BYTES", 262_144)
     brain_seed: int = _env_int("TWELVE_BRAIN_SEED", 12012)
     max_graph_nodes: int = _env_int("TWELVE_MAX_GRAPH_NODES", 2500)
+    max_graph_deltas: int = _env_int("TWELVE_MAX_GRAPH_DELTAS", 160)
     fs_max_depth: int = _env_int("TWELVE_FS_MAX_DEPTH", 4)
     fs_max_entries: int = _env_int("TWELVE_FS_MAX_ENTRIES", 1600)
     proc_max_processes: int = _env_int("TWELVE_PROC_MAX_PROCESSES", 700)
@@ -89,6 +91,7 @@ class Settings:
         for path in (
             self.runtime_dir,
             self.snapshot_dir,
+            self.delta_dir,
             self.log_dir,
             self.sandbox_work,
             self.brain_dir,

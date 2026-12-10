@@ -24,6 +24,7 @@ class HttpTests(unittest.TestCase):
             project_root=self.root,
             runtime_dir=self.root / ".twelve",
             snapshot_dir=self.root / ".twelve" / "snapshots",
+            delta_dir=self.root / ".twelve" / "deltas",
             log_dir=self.root / ".twelve" / "logs",
             sandbox_work=self.root / ".twelve" / "sandbox" / "work",
             brain_dir=self.root / ".twelve" / "brain",
@@ -201,6 +202,40 @@ class HttpTests(unittest.TestCase):
         self.assertEqual(status, 200)
         model = json.loads(body.decode("utf-8"))
         self.assertTrue(model["graph_snapshot_id"].startswith("snap_"))
+
+    def test_delta_endpoints(self) -> None:
+        status, payload = self._post(
+            "/api/scan",
+            {"include_proc": False, "include_fs": True, "roots": [str(self.root)]},
+        )
+        self.assertEqual(status, 200)
+        first = payload["graph"]["last_delta"]
+        self.assertTrue(first["initial"])
+
+        (self.root / "new-file.txt").write_text("delta\n", encoding="utf-8")
+        status, payload = self._post(
+            "/api/scan",
+            {"include_proc": False, "include_fs": True, "roots": [str(self.root)]},
+        )
+        self.assertEqual(status, 200)
+        last = payload["graph"]["last_delta"]
+        self.assertFalse(last["initial"])
+        self.assertNotEqual(last["id"], first["id"])
+
+        status, body, _ = self._get("/api/deltas?limit=10")
+        self.assertEqual(status, 200)
+        deltas = json.loads(body.decode("utf-8"))
+        self.assertTrue(deltas["ok"])
+        self.assertGreaterEqual(len(deltas["deltas"]), 2)
+        ids = {row["id"] for row in deltas["deltas"]}
+        self.assertIn(last["id"], ids)
+
+        status, body, _ = self._get(f"/api/deltas/{last['id']}")
+        self.assertEqual(status, 200)
+        detail = json.loads(body.decode("utf-8"))["delta"]
+        self.assertIn("counts", detail)
+        self.assertIn("highlights", detail)
+        self.assertGreaterEqual(detail["counts"]["added_nodes"], 1)
 
     def test_brain_endpoints(self) -> None:
         status, body, content_type = self._get("/api/brain/status")

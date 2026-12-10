@@ -36,6 +36,11 @@ def build_parser() -> argparse.ArgumentParser:
     snap_parser = sub.add_parser("snapshot", help="scan and create a named snapshot")
     _add_scan_args(snap_parser)
 
+    deltas_parser = sub.add_parser("deltas", help="inspect persisted graph transitions")
+    deltas_parser.add_argument("--limit", type=int, default=20)
+    deltas_parser.add_argument("--id", default=None, help="print one full delta")
+    deltas_parser.add_argument("--json", action="store_true")
+
     action_parser = sub.add_parser("action", help="run a sandboxed primitive")
     action_parser.add_argument(
         "action", choices=["read", "stat", "list", "exec", "write", "hash", "search"]
@@ -169,6 +174,44 @@ def main(argv: Sequence[str] | None = None) -> int:
                 print(f"nodes: {stats['nodes']}  edges: {stats['edges']}")
                 print(f"node kinds: {stats['node_kinds']}")
                 print(f"edge kinds: {stats['edge_kinds']}")
+                last = summary.get("last_delta") or {}
+                if last:
+                    print(f"delta: {last.get('id')}  {last.get('summary')}")
+            return 0
+
+        if args.command == "deltas":
+            store = StateStore(settings)
+            if args.id:
+                payload = {"ok": True, "delta": store.load_delta(args.id)}
+            else:
+                payload = {
+                    "ok": True,
+                    "deltas": store.list_deltas(args.limit),
+                    "last": store.summary().get("last_delta"),
+                }
+            if getattr(args, "json", False):
+                print(json.dumps(payload, ensure_ascii=False, indent=2))
+            elif args.id:
+                delta = payload["delta"]
+                print(f"delta: {delta['id']}  {delta.get('summary')}")
+                print(
+                    f"nodes {delta['counts']['nodes_before']} → "
+                    f"{delta['counts']['nodes_after']}  "
+                    f"edges {delta['counts']['edges_before']} → "
+                    f"{delta['counts']['edges_after']}"
+                )
+                for row in delta.get("highlights") or []:
+                    print(f"  {row['change']:>7} {row['kind']} {row['label']}")
+            else:
+                for row in payload["deltas"]:
+                    print(
+                        f"{row['id']}  score={row['score']}  "
+                        f"{'significant' if row['significant'] else 'idle'}  "
+                        f"{row['summary']}"
+                    )
+                last = payload.get("last") or {}
+                if last:
+                    print(f"latest: {last.get('id')}  {last.get('summary')}")
             return 0
 
         if args.command == "action":

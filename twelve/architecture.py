@@ -109,6 +109,20 @@ MODULE_SPECS: tuple[ModuleSpec, ...] = (
         ),
         static_key="hardening",
     ),
+    ModuleSpec(
+        id="oracle_delta_activity",
+        head_id="oracle_delta_activity",
+        kind="oracle",
+        label="Delta activity",
+        domain="delta",
+        description=(
+            "Predicts whether a graph transition contains meaningful, "
+            "security-relevant or structurally interesting change rather than "
+            "idle churn."
+        ),
+        static_key="delta_activity",
+        target="delta_activity",
+    ),
 )
 
 MODULE_BY_ID: dict[str, ModuleSpec] = {spec.id: spec for spec in MODULE_SPECS}

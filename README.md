@@ -9,8 +9,8 @@ network now sits next to it and learns a world model of sandbox primitives:
 - a stable graph model with normalized node features and typed edges;
 - a sandboxed action executor (`bwrap`) with a read-only policy and a bounded writable scratch dir;
 - a **static expert system** (six base experts + one evolvable module) and an **oracle consilium** (five base oracles + one evolvable module);
-- a **neural brain** with a versioned 58-feature stem (the original 52 immutable indices + 6 appended primitive features), a mutable hidden layer and 11 base heads plus architecture heads;
-- a sandbox curriculum **plus real exec observations and logged real actions**, training loop, blind holdout, backups, weight evolution, structural evolution and **LLM-audited architectural evolution**;
+- a **neural brain** with a versioned 80-feature stem (the original 52 immutable indices + 6 appended primitive features + 22 appended graph-delta features), a mutable hidden layer and 11 base heads plus architecture heads;
+- a sandbox curriculum **plus real exec observations, logged real actions and real graph transitions**, training loop, blind holdout, backups, weight evolution, structural evolution and **LLM-audited architectural evolution**;
 - new read-only built-in primitives: `hash` (SHA-256) and `search` (literal, capped content search);
 - a bounded **agent workflow**: graph → analysis → policy-checked primitives → Markdown report;
 - a small HTTP API and CLI;
@@ -35,6 +35,8 @@ Or scan from the CLI:
 
 ```bash
 python3 -m twelve.cli scan
+python3 -m twelve.cli deltas --limit 10
+python3 -m twelve.cli deltas --id <delta-id> --json
 python3 -m twelve.cli sandbox-status
 python3 -m twelve.cli action stat /proc/self/status
 python3 -m twelve.cli action exec "uname -a"
@@ -159,6 +161,21 @@ The stable ID is derived from semantic identity, not the display label:
 a process uses `pid + starttime` (PID reuse safe), a file uses its path,
 a socket uses its inode.
 
+### Graph deltas
+
+Every scan is compared with the previous graph using stable IDs. `delta.py`
+records semantic transitions: added/removed nodes and edges, changed node
+fields grouped as security/owner/capability/content/lifecycle, churn counts,
+a significance score and compact highlights. Resource noise (`last_seen`,
+RSS, thread counts) is ignored. Deltas are persisted under `.twelve/deltas/`
+with bounded retention and are exposed as `GET /api/deltas`,
+`GET /api/deltas/<id>` and `python3 -m twelve.cli deltas`. The OS UI shows the
+latest changes, outlines changed nodes and lists highlights.
+
+Real transitions are appended to the training split as `graph_delta` samples:
+the agent learns the shape of meaningful change, not only static snapshots.
+They stay out of the seed-separated blind holdout.
+
 ## Static AI layer
 
 The model is versioned `static-0.3`. It routes graph nodes to experts, asks the
@@ -172,10 +189,11 @@ hypothesis before anything runs.
   `read`/`stat`/`list`/`exec`/`write`/`hash`/`search`; writes are always
   confined to the scratch root.
 - **Oracles** — `oracle_applicability`, `oracle_exit`, `oracle_delta`,
-  `oracle_similarity`, `oracle_chain`, plus the architecture module
-  `oracle_cost` when active. Applicability applies the same sandbox policy as
-  the executor, so a hypothesis outside the allowed roots scores `0.0` and is
-  rejected.
+  `oracle_similarity`, `oracle_chain`, plus the architecture modules
+  `oracle_cost` and `oracle_delta_activity` when active. Applicability applies
+  the same sandbox policy as the executor, so a hypothesis outside the allowed
+  roots scores `0.0` and is rejected. `oracle_delta_activity` scores targets
+  touched by the latest persisted transition.
 - **Architecture registry** — static experts/oracles follow the active neural
   head set. Restoring Golden Base deactivates architectural modules
   immediately; accepting a module activates it without a restart.
@@ -196,24 +214,25 @@ top incoming weights.
 
 ## Neural brain
 
-The brain lives in `twelve/brain/` and is versioned `neural-0.2`.
+The brain lives in `twelve/brain/` and is versioned `neural-0.3`.
 
 ```
-58 input features (52 Golden Base indices + 6 appended)
+80 input features (52 Golden Base + 6 primitive + 22 graph-delta)
         │
         ▼
 20 mutable tanh neurons          ← add/prune neurons, prune connections
         │
         ├── 6 base expert value heads
         ├── 5 base oracle heads
-        └── architecture heads      ← oracle_cost, expert_hardening_recon
+        └── architecture heads      ← oracle_cost, expert_hardening_recon,
+                                        oracle_delta_activity
 ```
 
 - **Versioned stem** — `features.py` maps `(action, target, modifier, goal,
-  filesystem state)` into 58 features. The first 52 indices are byte-for-byte
-  identical to Golden Base; new primitive features are appended. Training a
-  Golden Base clone appends zero columns and records an `extend_features`
-  mutation, so no old index is ever reinterpreted.
+  filesystem state)` into 80 features. The first 52 indices are byte-for-byte
+  identical to Golden Base; new primitive and delta features are appended.
+  Training a Golden Base clone appends zero columns and records an
+  `extend_features` mutation, so no old index is ever reinterpreted.
 - **Mutable hidden layer** — neurons and their incoming/outgoing weights are
   evolved. The API exposes every weight for inspection.
 - **Heads** — expert value heads (`expert_*`) and oracle heads
@@ -224,10 +243,11 @@ The brain lives in `twelve/brain/` and is versioned `neural-0.2`.
   reads, stats, lists, writes, append, missing parents, read-only files,
   symlink escapes, size limits, allow-listed and denied exec, `/proc` reads,
   project files, `hash`/`search`, synthetic socket/mount/user anchors, **real
-  bwrap exec observations**, `hash`/`search` observations, and recent logged
-  real actions. It runs each scenario for all four goals and records real
-  sandbox outcomes. The blind split never includes real logs or real exec
-  samples, so the holdout stays seed-separated.
+  bwrap exec observations**, `hash`/`search` observations, recent logged
+  real actions and persisted **graph transitions**. It runs each scenario for
+  all four goals and records real sandbox outcomes. The blind split never
+  includes real logs, real exec samples or graph deltas, so the holdout stays
+  seed-separated.
 - **Splits** — train/validation come from one deterministic dataset; the blind
   holdout is generated from a separate seed and is never used for gradient
   updates or candidate selection. It is only used for acceptance and audit.

@@ -25,6 +25,7 @@ class AITests(unittest.TestCase):
             project_root=self.root,
             runtime_dir=self.root / ".twelve",
             snapshot_dir=self.root / ".twelve" / "snapshots",
+            delta_dir=self.root / ".twelve" / "deltas",
             log_dir=self.root / ".twelve" / "logs",
             sandbox_work=self.root / ".twelve" / "sandbox" / "work",
             brain_dir=self.root / ".twelve" / "brain",

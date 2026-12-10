@@ -16,7 +16,7 @@ from ..architecture import (
 )
 from .features import FEATURE_NAMES
 
-MODEL_VERSION = "neural-0.2"
+MODEL_VERSION = "neural-0.3"
 
 
 class Brain:

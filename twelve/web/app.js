@@ -65,6 +65,7 @@
     dpr: 1,
     busy: false,
     status: null,
+    delta: { id: null, added: new Set(), changed: new Set(), info: null },
   };
 
   function esc(value) {
@@ -150,6 +151,16 @@
     ];
     if (status.graph?.snapshot_id) {
       pills.push({ text: `snap: ${status.graph.snapshot_id}`, cls: "muted" });
+    }
+    const delta = status.graph?.last_delta;
+    if (delta?.id) {
+      pills.push({
+        text: `Δ ${delta.significant ? "significant" : "idle"} · ${delta.score ?? 0}`,
+        cls: delta.significant ? "warn" : "muted",
+      });
+    }
+    if (status.graph?.delta_count) {
+      pills.push({ text: `deltas: ${status.graph.delta_count}`, cls: "muted" });
     }
     for (const pill of pills) {
       const el = document.createElement("span");
@@ -297,6 +308,61 @@
     }
   }
 
+  function applyDelta(summary) {
+    state.delta = {
+      id: summary?.id || null,
+      added: new Set(summary?.added_ids || []),
+      changed: new Set(summary?.changed_ids || []),
+      info: summary || null,
+    };
+    renderDelta();
+  }
+
+  function renderDelta() {
+    const root = $("delta-info");
+    if (!root) return;
+    const info = state.delta.info;
+    if (!info || !info.id) {
+      root.innerHTML = '<span class="muted">scan twice to compute a delta</span>';
+      return;
+    }
+    const counts = info.counts || {};
+    const flag = info.significant ? "significant" : "idle";
+    const cls = info.significant ? "warn" : "muted";
+    const rows = (info.highlights || []).slice(0, 8).map((row) => {
+      const color = row.change === "added" ? "#6ee7b7" : row.change === "removed" ? "#f87171" : "#fbbf24";
+      const fields = (row.fields || []).join(", ");
+      return `<div class="delta-row" data-id="${esc(row.id || "")}">
+        <span class="dot" style="background:${color}"></span>
+        <span class="delta-label">${esc(row.label || row.id || "")}</span>
+        <span class="delta-kind">${esc(row.change)}${fields ? ` · ${esc(fields)}` : ""}</span>
+      </div>`;
+    }).join("");
+    root.innerHTML = `
+      <div class="stat-line"><span>delta</span><b>${esc(info.id)}</b></div>
+      <div class="stat-line"><span>score</span><b class="pill ${cls}">${info.score ?? 0} · ${flag}</b></div>
+      <div class="stat-line"><span>nodes</span><b>+${counts.added_nodes ?? 0} −${counts.removed_nodes ?? 0} ~${counts.changed_nodes ?? 0}</b></div>
+      <div class="stat-line"><span>edges</span><b>+${counts.added_edges ?? 0} −${counts.removed_edges ?? 0} ~${counts.changed_edges ?? 0}</b></div>
+      <div class="delta-summary">${esc(info.summary || "no graph change")}</div>
+      <div class="delta-list">${rows || '<span class="muted">no highlighted changes</span>'}</div>
+    `;
+    for (const element of root.querySelectorAll(".delta-row")) {
+      element.addEventListener("click", () => {
+        const target = state.byId.get(element.dataset.id);
+        if (target) {
+          selectNode(target.id);
+          focusNode(target);
+        }
+      });
+    }
+  }
+
+  function deltaTag(nodeId) {
+    if (state.delta.changed.has(nodeId)) return "changed";
+    if (state.delta.added.has(nodeId)) return "added";
+    return null;
+  }
+
   async function loadGraph({ fit = true } = {}) {
     const payload = await api("/api/graph");
     state.graph = payload;
@@ -304,6 +370,7 @@
     state.edges = payload.edges || [];
     state.byId = new Map(state.nodes.map((node) => [node.id, node]));
     initializePositions();
+    applyDelta(payload.metadata?.last_delta);
     renderFilters();
     renderPills();
     updateVisible();
@@ -590,6 +657,20 @@
       ctx.lineWidth = (selectedNode ? 2.4 : 1.4) / state.transform.k;
       ctx.strokeStyle = selectedNode ? "#eafff8" : hoveredNode ? "#d7e0ea" : "rgba(4,12,18,0.9)";
       ctx.stroke();
+      const dtag = deltaTag(node.id);
+      if (dtag) {
+        ctx.beginPath();
+        ctx.arc(
+          node.x,
+          node.y,
+          radius + 4 / state.transform.k,
+          0,
+          Math.PI * 2,
+        );
+        ctx.strokeStyle = dtag === "added" ? "#6ee7b7" : "#fbbf24";
+        ctx.lineWidth = 1.6 / state.transform.k;
+        ctx.stroke();
+      }
       if (node.features?.suid) {
         ctx.beginPath();
         ctx.arc(node.x, node.y, radius + 3 / state.transform.k, 0, Math.PI * 2);
@@ -673,6 +754,7 @@
         <h3>${esc(node.label)}</h3>
       </div>
       <div class="node-sub">${esc(node.kind)} · ${esc(node.id)}</div>
+      ${deltaTag(node.id) ? `<div class="pill warn delta-badge">Δ ${esc(deltaTag(node.id))} in latest scan</div>` : ""}
       <div class="feature-table">
         ${featureKeys.map((key) => `
           <div class="feature"><span class="k">${esc(key)}</span><span class="v">${esc(pretty(node.features[key]))}</span></div>

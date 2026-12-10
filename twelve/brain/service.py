@@ -4,6 +4,7 @@ import math
 import random
 import threading
 import time
+from pathlib import Path
 from typing import Any
 
 from ..architecture import (
@@ -63,6 +64,7 @@ class BrainService:
             "mutations": len(current.get("mutations") or []),
             "backups": len(self.store.list_backups()),
             "events": len(self.store.events(200)),
+            "deltas": self._delta_signature()[0],
             "golden": {
                 "id": golden.get("id", GOLDEN_ID),
                 "efficiency": (golden.get("metrics") or {}).get("efficiency", 0.0),
@@ -206,8 +208,20 @@ class BrainService:
         except OSError:
             return (0, 0)
 
+    def _delta_signature(self) -> tuple[int, int]:
+        """Count and newest mtime of persisted graph deltas."""
+        delta_dir = getattr(self.settings, "delta_dir", None)
+        if not delta_dir:
+            return (0, 0)
+        try:
+            files = list(Path(delta_dir).glob("*.json"))
+            newest = max((int(path.stat().st_mtime_ns) for path in files), default=0)
+            return (len(files), newest)
+        except OSError:
+            return (0, 0)
+
     def _datasets(self, seed: int, limit: int | None) -> tuple[Dataset, Dataset, Dataset]:
-        key = (seed, limit, self._real_signature())
+        key = (seed, limit, self._real_signature() + self._delta_signature())
         with self._lock:
             cached = self._dataset_cache.get(key)
         if cached is None:

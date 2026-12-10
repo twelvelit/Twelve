@@ -7,13 +7,15 @@ import stat as stat_module
 from pathlib import Path
 from typing import Any
 
+from ..delta import delta_feature_values
 from ..sandbox import ALLOWED_EXEC_COMMANDS, DENIED_READ_PATTERNS, Sandbox
 
 
 BASE_FEATURE_DIM = 52
 BASE_ACTION_NAMES = ("read", "stat", "list", "exec", "write")
 EXTRA_ACTION_NAMES = ("hash", "search")
-ACTION_NAMES = BASE_ACTION_NAMES + EXTRA_ACTION_NAMES
+OBSERVE_ACTION = "observe"
+ACTION_NAMES = BASE_ACTION_NAMES + EXTRA_ACTION_NAMES + (OBSERVE_ACTION,)
 TARGET_KINDS = ("file", "dir", "process", "socket", "mount", "user", "unknown")
 GOALS = ("recon", "privilege", "network", "defense")
 
@@ -68,6 +70,30 @@ FEATURE_NAMES: tuple[str, ...] = (
     "search:pattern_len_log",  # 55
     "search:ignore_case",  # 56
     "hash:target_file",  # 57
+    # Versioned stem extension (neural-0.3): graph transition features. The
+    # agent learns from changes between snapshots, not only static outcomes.
+    "action:observe",  # 58
+    "delta:initial",  # 59
+    "delta:added_log",  # 60
+    "delta:removed_log",  # 61
+    "delta:changed_log",  # 62
+    "delta:edge_added_log",  # 63
+    "delta:edge_removed_log",  # 64
+    "delta:edge_changed_log",  # 65
+    "delta:churn_log",  # 66
+    "delta:kind_file",  # 67
+    "delta:kind_dir",  # 68
+    "delta:kind_process",  # 69
+    "delta:kind_socket",  # 70
+    "delta:kind_mount",  # 71
+    "delta:kind_user",  # 72
+    "delta:mode_change",  # 73
+    "delta:owner_change",  # 74
+    "delta:capability_change",  # 75
+    "delta:content_change",  # 76
+    "delta:lifecycle_change",  # 77
+    "delta:security_change",  # 78
+    "delta:score",  # 79
 )
 
 FEATURE_GROUPS: tuple[dict[str, Any], ...] = (
@@ -125,6 +151,15 @@ FEATURE_GROUPS: tuple[dict[str, Any], ...] = (
         "indices": tuple(range(52, 58)),
         "description": "Hash/search action flags, search pattern shape and hash target kind.",
     },
+    {
+        "id": "delta",
+        "label": "Graph delta",
+        "indices": tuple(range(58, len(FEATURE_NAMES))),
+        "description": (
+            "Transition shape: node/edge churn, changed kinds, permission/"
+            "ownership/capability/content/lifecycle classes and delta score."
+        ),
+    },
 )
 
 
@@ -137,7 +172,7 @@ def extract_features(
     target_kind: str | None = None,
     goal: str = "recon",
 ) -> list[float]:
-    """Encode one primitive proposal into the fixed 52-dimensional vector."""
+    """Encode one primitive proposal into the versioned feature vector."""
     modifier = modifier or {}
     action = (action or "").strip().lower()
     target = target or ""
@@ -285,6 +320,56 @@ def extract_features(
         )
 
     return [round(vectors[name], 6) for name in FEATURE_NAMES]
+
+
+def delta_target(
+    delta: dict[str, Any], settings: Any
+) -> tuple[str, str]:
+    """Pick a concrete target for a transition observation.
+
+    Changed nodes are preferred because they carry the strongest signal, then
+    added and removed nodes. The target is only used to fill the shared
+    location/kind features; no primitive is executed for a delta sample.
+    """
+    for bucket in ("changed_nodes", "added_nodes", "removed_nodes"):
+        for row in delta.get(bucket) or []:
+            path = row.get("path")
+            if path:
+                return str(path), str(row.get("kind") or "unknown")
+    for row in delta.get("highlights") or []:
+        path = row.get("path")
+        if path:
+            return str(path), str(row.get("kind") or "unknown")
+    return str(settings.project_root), "unknown"
+
+
+def extract_delta_features(
+    delta: dict[str, Any],
+    *,
+    settings: Any,
+    goal: str = "defense",
+    target: str | None = None,
+    target_kind: str | None = None,
+) -> list[float]:
+    """Encode a graph transition using the appended delta feature group."""
+    if target is None or target_kind is None:
+        inferred_target, inferred_kind = delta_target(delta, settings)
+        target = target or inferred_target
+        target_kind = target_kind or inferred_kind
+    vector = extract_features(
+        OBSERVE_ACTION,
+        target,
+        {},
+        settings=settings,
+        target_kind=target_kind,
+        goal=goal,
+    )
+    index = {name: position for position, name in enumerate(FEATURE_NAMES)}
+    for name, value in delta_feature_values(delta).items():
+        position = index.get(name)
+        if position is not None:
+            vector[position] = round(max(0.0, min(1.0, float(value))), 6)
+    return vector
 
 
 def default_probe(settings: Any) -> list[float]:

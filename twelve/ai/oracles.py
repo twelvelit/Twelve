@@ -279,6 +279,62 @@ class CostOracle(Oracle):
         )
 
 
+class DeltaActivityOracle(Oracle):
+    """Architectural module: score targets touched by the latest transition."""
+
+    id = "oracle_delta_activity"
+    name = "Delta Activity Oracle"
+    target = "delta_activity"
+    description = (
+        "Scores a hypothesis higher when its target appeared or changed in the "
+        "last graph delta. The transition shape comes from the persisted delta "
+        "snapshot, not from a live guess."
+    )
+    version = "0.1.0"
+    weight = 0.12
+
+    def predict(self, hypothesis: Hypothesis, context: AnalysisContext) -> OraclePrediction:
+        summary = context.graph.metadata.get("last_delta") or {}
+        node = _target_node(hypothesis, context)
+        target_id = node.id if node is not None else (
+            hypothesis.action.target_node_id or ""
+        )
+        added = set(summary.get("added_ids") or [])
+        changed = set(summary.get("changed_ids") or [])
+        significant = bool(summary.get("significant"))
+        if target_id and target_id in changed:
+            state, score = "changed", 0.9
+        elif target_id and target_id in added:
+            state, score = "added", 0.8
+        elif significant:
+            state, score = "active", 0.62
+        elif summary.get("id"):
+            state, score = "idle", 0.35
+        else:
+            state, score = "unknown", 0.45
+        rationale = (
+            f"latest delta {summary.get('id') or 'none'} is "
+            f"{'significant' if significant else 'idle'}; target is {state}"
+        )
+        return OraclePrediction(
+            oracle_id=self.id,
+            target=hypothesis.action.target,
+            value={
+                "state": state,
+                "significant": significant,
+                "delta_id": summary.get("id"),
+                "summary": summary.get("summary"),
+            },
+            confidence=0.82 if summary.get("id") else 0.35,
+            rationale=rationale,
+            details={
+                "target_id": target_id or None,
+                "counts": summary.get("counts") or {},
+            },
+            score=score,
+        )
+
+
 def default_oracles(module_ids: set[str] | None = None) -> list[Oracle]:
     oracles: list[Oracle] = [
         ApplicabilityOracle(),
@@ -290,6 +346,8 @@ def default_oracles(module_ids: set[str] | None = None) -> list[Oracle]:
     module_ids = module_ids or set()
     if "oracle_cost" in module_ids:
         oracles.append(CostOracle())
+    if "oracle_delta_activity" in module_ids:
+        oracles.append(DeltaActivityOracle())
     return oracles
 
 

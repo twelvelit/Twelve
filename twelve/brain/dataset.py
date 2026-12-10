@@ -10,7 +10,13 @@ from typing import Any
 
 from ..architecture import ALL_HEAD_IDS, BASE_HEAD_IDS
 from ..sandbox import Sandbox
-from .features import ACTION_NAMES, FEATURE_NAMES, extract_features
+from .features import (
+    ACTION_NAMES,
+    FEATURE_NAMES,
+    delta_target,
+    extract_delta_features,
+    extract_features,
+)
 
 
 @dataclass
@@ -83,6 +89,10 @@ def build_dataset(
                     )
                 )
         samples.extend(_action_log_samples(settings, sandbox))
+        # End-to-end graph transitions observed by this installation. These
+        # are appended to the training split only; the blind holdout remains
+        # seed-separated and never sees live deltas.
+        samples.extend(_delta_samples(settings))
     rng = random.Random(seed)
     rng.shuffle(samples)
     return Dataset(
@@ -516,6 +526,69 @@ def _action_log_samples(settings: Any, sandbox: Sandbox) -> list[Sample]:
         )
         if len(samples) >= 40:
             break
+    return samples
+
+
+def _delta_samples(settings: Any, *, limit: int = 40) -> list[Sample]:
+    """Supervised samples from real graph transitions persisted by the store.
+
+    Each delta is already computed from two successive real scans. The sample
+    encodes the transition shape and labels the delta-activity head with the
+    stored significance decision; no primitive is executed again.
+    """
+    delta_dir = getattr(settings, "delta_dir", None)
+    if not delta_dir:
+        return []
+    delta_dir = Path(delta_dir)
+    if not delta_dir.exists():
+        return []
+    try:
+        files = sorted(
+            delta_dir.glob("*.json"),
+            key=lambda path: path.stat().st_mtime,
+            reverse=True,
+        )
+    except OSError:
+        return []
+    samples: list[Sample] = []
+    for path in files:
+        if len(samples) >= limit:
+            break
+        try:
+            delta = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if not isinstance(delta, dict) or delta.get("initial"):
+            continue
+        try:
+            target, kind = delta_target(delta, settings)
+            features = extract_delta_features(
+                delta, settings=settings, goal="defense", target=target,
+                target_kind=kind,
+            )
+        except Exception:
+            continue
+        significant = bool(delta.get("significant")) or float(
+            delta.get("score", 0.0) or 0.0
+        ) >= 0.3
+        labels = {head: 0.0 for head in ALL_HEAD_IDS}
+        labels["oracle_delta_activity"] = 1.0 if significant else 0.0
+        samples.append(
+            Sample(
+                action="observe",
+                target=target,
+                modifier={},
+                goal="defense",
+                target_kind=kind,
+                note=str(delta.get("summary") or "graph transition"),
+                features=features,
+                labels=labels,
+                allowed=True,
+                success=significant,
+                outcome={"delta_id": delta.get("id"), "score": delta.get("score")},
+                source="graph_delta",
+            )
+        )
     return samples
 
 

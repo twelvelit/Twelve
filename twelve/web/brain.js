@@ -241,6 +241,7 @@
       ["architecture", architecture.version],
       ["modules", (architecture.modules || []).join(", ") || "none"],
       ["pending", (architecture.pending || []).join(", ") || "none"],
+      ["deltas", status.deltas],
       ["backups", status.backups],
     ].filter(([, value]) => value !== undefined && value !== null && value !== "");
     root.innerHTML = rows.map(([key, value]) => `

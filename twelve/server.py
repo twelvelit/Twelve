@@ -52,6 +52,7 @@ class TwelveApp:
                 "allowed_roots": [str(root) for root in self.settings.allowed_roots],
                 "fs_roots": [str(root) for root in self.settings.fs_roots],
                 "max_graph_nodes": self.settings.max_graph_nodes,
+                "max_graph_deltas": self.settings.max_graph_deltas,
                 "fs_max_depth": self.settings.fs_max_depth,
                 "fs_max_entries": self.settings.fs_max_entries,
                 "action_budget": self.settings.action_budget,
@@ -147,6 +148,16 @@ class TwelveApp:
 
     def load_snapshot(self, snapshot_id: str) -> dict[str, Any]:
         return {"ok": True, "graph": self.store.load_snapshot(snapshot_id)}
+
+    def deltas(self, limit: int = 20) -> dict[str, Any]:
+        return {
+            "ok": True,
+            "deltas": self.store.list_deltas(limit),
+            "last": self.store.summary().get("last_delta"),
+        }
+
+    def delta(self, delta_id: str) -> dict[str, Any]:
+        return {"ok": True, "delta": self.store.load_delta(delta_id)}
 
     # ------------------------------------------------------------------ AI layer
     def ai_status(self) -> dict[str, Any]:
@@ -314,6 +325,14 @@ class TwelveRequestHandler(BaseHTTPRequestHandler):
             if path.startswith("/api/snapshots/"):
                 snapshot_id = path[len("/api/snapshots/") :]
                 self._send_json(self.app.load_snapshot(snapshot_id))
+                return
+            if path == "/api/deltas":
+                limit = _query_int(query, "limit", 20) or 20
+                self._send_json(self.app.deltas(limit))
+                return
+            if path.startswith("/api/deltas/"):
+                delta_id = path[len("/api/deltas/") :]
+                self._send_json(self.app.delta(delta_id))
                 return
             if path == "/api/log":
                 limit = _query_int(query, "limit", 50) or 50
