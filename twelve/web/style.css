@@ -673,3 +673,28 @@ input:focus, select:focus { border-color: #2f6f62; box-shadow: 0 0 0 2px rgba(11
 .delta-kind { color: var(--muted); font-family: ui-monospace, monospace; font-size: 8px; flex: none; }
 .delta-badge { width: fit-content; margin-bottom: 10px; }
 .delta-info .pill { padding: 1px 6px; }
+
+.delta-chain { display: flex; flex-direction: column; gap: 2px; margin-top: 9px; padding-top: 8px; border-top: 1px solid var(--border-soft); }
+.delta-chain-head { color: var(--muted); font-size: 9px; text-transform: uppercase; letter-spacing: .08em; margin-bottom: 3px; }
+.delta-version {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 4px;
+  border-radius: 5px;
+  cursor: pointer;
+  min-width: 0;
+}
+.delta-version:hover { background: rgba(56, 189, 248, .06); }
+.delta-version.active { background: rgba(56, 189, 248, .11); }
+.version-tag { flex: none; color: #9fb3c8; font-family: ui-monospace, monospace; font-size: 9px; }
+.version-summary {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 9px;
+  color: var(--muted);
+}
+.delta-version .pill { flex: none; padding: 0 5px; font-size: 8px; }

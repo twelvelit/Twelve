@@ -221,6 +221,7 @@ def delta_summary(delta: dict[str, Any], *, max_ids: int = 16) -> dict[str, Any]
 
     return {
         "id": delta.get("id"),
+        "version": int(delta.get("version", 0) or 0),
         "from_snapshot": delta.get("from_snapshot"),
         "to_snapshot": delta.get("to_snapshot"),
         "created_at": delta.get("created_at"),
@@ -289,6 +290,137 @@ def delta_feature_values(delta: dict[str, Any]) -> dict[str, float]:
     for kind, name in KIND_FEATURES.items():
         values[name] = float(kinds.get(kind, 0) > 0)
     return values
+
+
+def delta_history_feature_values(
+    history: Iterable[dict[str, Any]],
+    delta: dict[str, Any],
+    *,
+    window: int = 8,
+) -> dict[str, float]:
+    """Encode the recent delta chain as features for the current transition.
+
+    ``history`` is chronological (oldest first) and must not include ``delta``.
+    The values describe trend, idle streaks, recurrence of the same nodes/kinds
+    and whether the previous steps were significant. This is how the brain
+    learns from change history rather than isolated snapshots.
+    """
+    window = max(1, min(32, int(window)))
+    recent = list(history)[-window:]
+    if not recent:
+        return {
+            "delta:hist_chain": 0.0,
+            "delta:hist_prev_score": 0.0,
+            "delta:hist_prev_significant": 0.0,
+            "delta:hist_significant_rate": 0.0,
+            "delta:hist_mean_score": 0.0,
+            "delta:hist_max_score": 0.0,
+            "delta:hist_churn_mean": 0.0,
+            "delta:hist_churn_trend": 0.0,
+            "delta:hist_idle_streak": 0.0,
+            "delta:hist_prev_added": 0.0,
+            "delta:hist_prev_removed": 0.0,
+            "delta:hist_prev_changed": 0.0,
+            "delta:hist_recurrence": 0.0,
+            "delta:hist_kind_overlap": 0.0,
+        }
+
+    scores = [float(row.get("score", 0.0) or 0.0) for row in recent]
+    churns = [float(_churn(row.get("counts") or {})) for row in recent]
+    significant = [bool(row.get("significant")) for row in recent]
+    churn_mean = sum(churns) / len(churns)
+    current_churn = float(_churn(delta.get("counts") or {}))
+    trend = (current_churn - churn_mean) / max(1.0, churn_mean + current_churn)
+    idle_streak = 0
+    for row in reversed(recent):
+        if row.get("significant"):
+            break
+        idle_streak += 1
+    previous = recent[-1]
+    previous_counts = previous.get("counts") or {}
+    current_counts = delta.get("counts") or {}
+
+    current_ids = _delta_ids(delta)
+    older_ids: set[str] = set()
+    for row in recent[-4:]:
+        older_ids |= _delta_ids(row)
+    recurrence = (
+        len(current_ids & older_ids) / len(current_ids) if current_ids else 0.0
+    )
+
+    current_kinds = _delta_kinds(delta)
+    previous_kinds: set[str] = set()
+    for row in recent[-4:]:
+        previous_kinds |= _delta_kinds(row)
+    union = current_kinds | previous_kinds
+    kind_overlap = len(current_kinds & previous_kinds) / len(union) if union else 0.0
+
+    return {
+        "delta:hist_chain": _clip(len(history) / 32.0),
+        "delta:hist_prev_score": _clip(scores[-1]),
+        "delta:hist_prev_significant": float(significant[-1]),
+        "delta:hist_significant_rate": _clip(
+            sum(1 for value in significant if value) / len(significant)
+        ),
+        "delta:hist_mean_score": _clip(sum(scores) / len(scores)),
+        "delta:hist_max_score": _clip(max(scores)),
+        "delta:hist_churn_mean": _clip(math.log1p(churn_mean) / 8.0),
+        "delta:hist_churn_trend": _clip((trend + 1.0) / 2.0),
+        "delta:hist_idle_streak": _clip(idle_streak / 8.0),
+        "delta:hist_prev_added": _clip(
+            math.log1p(max(0, int(previous_counts.get("added_nodes", 0)))) / 8.0
+        ),
+        "delta:hist_prev_removed": _clip(
+            math.log1p(max(0, int(previous_counts.get("removed_nodes", 0)))) / 8.0
+        ),
+        "delta:hist_prev_changed": _clip(
+            math.log1p(max(0, int(previous_counts.get("changed_nodes", 0)))) / 8.0
+        ),
+        "delta:hist_recurrence": _clip(recurrence),
+        "delta:hist_kind_overlap": _clip(kind_overlap),
+    }
+
+
+def _churn(counts: dict[str, Any]) -> int:
+    return sum(
+        int(counts.get(key, 0) or 0)
+        for key in (
+            "added_nodes",
+            "removed_nodes",
+            "changed_nodes",
+            "added_edges",
+            "removed_edges",
+            "changed_edges",
+        )
+    )
+
+
+def _delta_ids(delta: dict[str, Any]) -> set[str]:
+    ids: set[str] = set()
+    for key in ("added_nodes", "removed_nodes", "changed_nodes"):
+        for row in delta.get(key) or []:
+            value = row.get("id")
+            if value:
+                ids.add(str(value))
+    if not ids:
+        for key in ("added_ids", "removed_ids", "changed_ids"):
+            for value in delta.get(key) or []:
+                if value:
+                    ids.add(str(value))
+    return ids
+
+
+def _delta_kinds(delta: dict[str, Any]) -> set[str]:
+    kinds: set[str] = set()
+    by_kind = delta.get("by_kind") or {}
+    for bucket in ("added", "removed", "changed"):
+        kinds.update(str(kind) for kind in (by_kind.get(bucket) or {}))
+    if not kinds:
+        for key in ("added_nodes", "removed_nodes", "changed_nodes"):
+            for row in delta.get(key) or []:
+                if row.get("kind"):
+                    kinds.add(str(row["kind"]))
+    return kinds
 
 
 def _diff_features(

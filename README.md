@@ -9,8 +9,8 @@ network now sits next to it and learns a world model of sandbox primitives:
 - a stable graph model with normalized node features and typed edges;
 - a sandboxed action executor (`bwrap`) with a read-only policy and a bounded writable scratch dir;
 - a **static expert system** (six base experts + one evolvable module) and an **oracle consilium** (five base oracles + one evolvable module);
-- a **neural brain** with a versioned 80-feature stem (the original 52 immutable indices + 6 appended primitive features + 22 appended graph-delta features), a mutable hidden layer and 11 base heads plus architecture heads;
-- a sandbox curriculum **plus real exec observations, logged real actions and real graph transitions**, training loop, blind holdout, backups, weight evolution, structural evolution and **LLM-audited architectural evolution**;
+- a **neural brain** with a versioned 94-feature stem (the original 52 immutable indices + 6 appended primitive features + 36 appended graph-delta/history features), a mutable hidden layer and 11 base heads plus architecture heads;
+- a sandbox curriculum **plus real exec observations, logged real actions and real graph version chains**, training loop, blind holdout, backups, weight evolution, structural evolution and **LLM-audited architectural evolution**;
 - new read-only built-in primitives: `hash` (SHA-256) and `search` (literal, capped content search);
 - a bounded **agent workflow**: graph → analysis → policy-checked primitives → Markdown report;
 - a small HTTP API and CLI;
@@ -35,6 +35,7 @@ Or scan from the CLI:
 
 ```bash
 python3 -m twelve.cli scan
+python3 -m twelve.cli versions --limit 10
 python3 -m twelve.cli deltas --limit 10
 python3 -m twelve.cli deltas --id <delta-id> --json
 python3 -m twelve.cli sandbox-status
@@ -161,20 +162,29 @@ The stable ID is derived from semantic identity, not the display label:
 a process uses `pid + starttime` (PID reuse safe), a file uses its path,
 a socket uses its inode.
 
-### Graph deltas
+### Graph deltas and the version chain
 
 Every scan is compared with the previous graph using stable IDs. `delta.py`
 records semantic transitions: added/removed nodes and edges, changed node
 fields grouped as security/owner/capability/content/lifecycle, churn counts,
 a significance score and compact highlights. Resource noise (`last_seen`,
 RSS, thread counts) is ignored. Deltas are persisted under `.twelve/deltas/`
-with bounded retention and are exposed as `GET /api/deltas`,
-`GET /api/deltas/<id>` and `python3 -m twelve.cli deltas`. The OS UI shows the
-latest changes, outlines changed nodes and lists highlights.
+with bounded retention.
 
-Real transitions are appended to the training split as `graph_delta` samples:
-the agent learns the shape of meaningful change, not only static snapshots.
-They stay out of the seed-separated blind holdout.
+Each scan increments a graph version. The chain links `version`,
+`parent_snapshot`, `from_snapshot` and `to_snapshot`, and is exposed as
+`GET /api/versions`, `GET /api/deltas`, `GET /api/deltas/<id>`,
+`python3 -m twelve.cli versions` and `python3 -m twelve.cli deltas`. The OS UI
+shows the version timeline; clicking a version re-applies its highlights to
+the current graph.
+
+Real transitions are appended to the training split as `graph_delta` samples
+in chronological order. Each sample carries both the current transition shape
+and history features: previous score/significance, significant rate, score
+mean/max, churn mean/trend, idle streak, previous add/remove/change counts,
+node recurrence and kind overlap. This teaches the agent the shape of a
+meaningful change sequence, not just a single snapshot. Delta samples stay out
+of the seed-separated blind holdout.
 
 ## Static AI layer
 
@@ -214,10 +224,10 @@ top incoming weights.
 
 ## Neural brain
 
-The brain lives in `twelve/brain/` and is versioned `neural-0.3`.
+The brain lives in `twelve/brain/` and is versioned `neural-0.4`.
 
 ```
-80 input features (52 Golden Base + 6 primitive + 22 graph-delta)
+94 input features (52 Golden Base + 6 primitive + 36 delta/history)
         │
         ▼
 20 mutable tanh neurons          ← add/prune neurons, prune connections
@@ -229,9 +239,9 @@ The brain lives in `twelve/brain/` and is versioned `neural-0.3`.
 ```
 
 - **Versioned stem** — `features.py` maps `(action, target, modifier, goal,
-  filesystem state)` into 80 features. The first 52 indices are byte-for-byte
-  identical to Golden Base; new primitive and delta features are appended.
-  Training a Golden Base clone appends zero columns and records an
+  filesystem state)` into 94 features. The first 52 indices are byte-for-byte
+  identical to Golden Base; new primitive, delta and history features are
+  appended. Training a Golden Base clone appends zero columns and records an
   `extend_features` mutation, so no old index is ever reinterpreted.
 - **Mutable hidden layer** — neurons and their incoming/outgoing weights are
   evolved. The API exposes every weight for inspection.
@@ -244,8 +254,8 @@ The brain lives in `twelve/brain/` and is versioned `neural-0.3`.
   symlink escapes, size limits, allow-listed and denied exec, `/proc` reads,
   project files, `hash`/`search`, synthetic socket/mount/user anchors, **real
   bwrap exec observations**, `hash`/`search` observations, recent logged
-  real actions and persisted **graph transitions**. It runs each scenario for
-  all four goals and records real sandbox outcomes. The blind split never
+  real actions and the persisted **graph version chain**. It runs each scenario
+  for all four goals and records real sandbox outcomes. The blind split never
   includes real logs, real exec samples or graph deltas, so the holdout stays
   seed-separated.
 - **Splits** — train/validation come from one deterministic dataset; the blind
@@ -298,16 +308,16 @@ specialist trained on the curriculum + real observations; the LLM is a general
 zero-shot model. Model load time is excluded. Logs are in
 `tests/benchmark_logs/`.
 
-Tiny clean run: 3 stratified blind scenarios, one local model, evolved agent
-`brain_manual_20261210T190335_750` (20 hidden, 1453 params, architecture
-`oracle_cost + expert_hardening_recon`). Log:
-`tests/benchmark_logs/bench_20261210T220351.md`.
+Tiny clean run: 3 stratified blind scenarios, one local model, version-chain
+agent `brain_manual_20261210T205305_713` (18 hidden, 1976 params, architecture
+`oracle_cost + expert_hardening_recon + oracle_delta_activity`). Log:
+`tests/benchmark_logs/bench_20261210T235310.md`.
 
 | System | Accuracy | Balanced acc. | Mean latency | Speedup vs LLM |
 | --- | ---: | ---: | ---: | ---: |
-| Twelve brain (full blind, 204) | 1.0000 | 1.0000 | 192.2 µs e2e / 58.3 µs forward | — |
-| Twelve brain (3-sample subset) | 1.0000 | 1.0000 | 192.2 µs e2e | — |
-| `phi3:latest` (3 samples) | 0.6667 | 0.5000 | 5805.9 ms | 30,201× |
+| Twelve brain (full blind, 204) | 1.0000 | 1.0000 | 212.7 µs e2e / 74.4 µs forward | — |
+| Twelve brain (3-sample subset) | 1.0000 | 1.0000 | 212.7 µs e2e | — |
+| `phi3:latest` (3 samples) | 0.6667 | 0.5000 | 3085.5 ms | 14,506× |
 
 Three samples are a smoke test, not a statistical claim. The full blind column
 is measured on all 204 holdout samples. The LLM is not used at runtime by

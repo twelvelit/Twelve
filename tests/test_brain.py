@@ -170,7 +170,7 @@ class BrainTests(unittest.TestCase):
     # ---------------------------------------------------------- architecture
     def test_feature_stem_extension_appends_without_shifting_base(self) -> None:
         self.assertGreaterEqual(len(FEATURE_NAMES), 58)
-        self.assertEqual(len(FEATURE_NAMES), 80)
+        self.assertEqual(len(FEATURE_NAMES), 94)
         self.assertEqual(FEATURE_NAMES[0], "action:read")
         self.assertEqual(FEATURE_NAMES[BASE_FEATURE_DIM - 1], "goal:defense")
         self.assertEqual(FEATURE_NAMES[52], "action:hash")

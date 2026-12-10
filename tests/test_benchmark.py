@@ -91,7 +91,7 @@ class BenchmarkUtilityTests(unittest.TestCase):
 
     def test_fixed_feature_count_is_documented(self) -> None:
         self.assertEqual(BASE_FEATURE_DIM, 52)
-        self.assertEqual(len(FEATURE_NAMES), 80)
+        self.assertEqual(len(FEATURE_NAMES), 94)
 
     def test_brain_forward_latency_budget(self) -> None:
         brain = Brain(seed=7)

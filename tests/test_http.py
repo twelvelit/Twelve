@@ -236,6 +236,15 @@ class HttpTests(unittest.TestCase):
         self.assertIn("counts", detail)
         self.assertIn("highlights", detail)
         self.assertGreaterEqual(detail["counts"]["added_nodes"], 1)
+        self.assertEqual(detail["version"], 2)
+
+        status, body, _ = self._get("/api/versions?limit=10")
+        self.assertEqual(status, 200)
+        versions = json.loads(body.decode("utf-8"))
+        self.assertTrue(versions["ok"])
+        self.assertEqual(versions["version"], 2)
+        self.assertEqual([row["version"] for row in versions["versions"]], [1, 2])
+        self.assertEqual(versions["versions"][-1]["id"], last["id"])
 
     def test_brain_endpoints(self) -> None:
         status, body, content_type = self._get("/api/brain/status")

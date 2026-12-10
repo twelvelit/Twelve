@@ -5,9 +5,9 @@ import math
 import os
 import stat as stat_module
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterable
 
-from ..delta import delta_feature_values
+from ..delta import delta_feature_values, delta_history_feature_values
 from ..sandbox import ALLOWED_EXEC_COMMANDS, DENIED_READ_PATTERNS, Sandbox
 
 
@@ -94,6 +94,23 @@ FEATURE_NAMES: tuple[str, ...] = (
     "delta:lifecycle_change",  # 77
     "delta:security_change",  # 78
     "delta:score",  # 79
+    # Versioned stem extension (neural-0.4): change-history context. The agent
+    # now sees the version chain around the current transition: trend, idle
+    # streaks, recurrence of nodes and kinds, previous churn and significance.
+    "delta:hist_chain",  # 80
+    "delta:hist_prev_score",  # 81
+    "delta:hist_prev_significant",  # 82
+    "delta:hist_significant_rate",  # 83
+    "delta:hist_mean_score",  # 84
+    "delta:hist_max_score",  # 85
+    "delta:hist_churn_mean",  # 86
+    "delta:hist_churn_trend",  # 87
+    "delta:hist_idle_streak",  # 88
+    "delta:hist_prev_added",  # 89
+    "delta:hist_prev_removed",  # 90
+    "delta:hist_prev_changed",  # 91
+    "delta:hist_recurrence",  # 92
+    "delta:hist_kind_overlap",  # 93
 )
 
 FEATURE_GROUPS: tuple[dict[str, Any], ...] = (
@@ -157,7 +174,8 @@ FEATURE_GROUPS: tuple[dict[str, Any], ...] = (
         "indices": tuple(range(58, len(FEATURE_NAMES))),
         "description": (
             "Transition shape: node/edge churn, changed kinds, permission/"
-            "ownership/capability/content/lifecycle classes and delta score."
+            "ownership/capability/content/lifecycle classes, delta score and "
+            "the surrounding version-chain history."
         ),
     },
 )
@@ -350,8 +368,9 @@ def extract_delta_features(
     goal: str = "defense",
     target: str | None = None,
     target_kind: str | None = None,
+    history: Iterable[dict[str, Any]] | None = None,
 ) -> list[float]:
-    """Encode a graph transition using the appended delta feature group."""
+    """Encode a graph transition plus its recent version-chain history."""
     if target is None or target_kind is None:
         inferred_target, inferred_kind = delta_target(delta, settings)
         target = target or inferred_target
@@ -365,7 +384,12 @@ def extract_delta_features(
         goal=goal,
     )
     index = {name: position for position, name in enumerate(FEATURE_NAMES)}
-    for name, value in delta_feature_values(delta).items():
+    values = delta_feature_values(delta)
+    if history is not None:
+        values.update(delta_history_feature_values(history, delta))
+    else:
+        values.update(delta_history_feature_values([], delta))
+    for name, value in values.items():
         position = index.get(name)
         if position is not None:
             vector[position] = round(max(0.0, min(1.0, float(value))), 6)

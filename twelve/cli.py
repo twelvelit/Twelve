@@ -41,6 +41,10 @@ def build_parser() -> argparse.ArgumentParser:
     deltas_parser.add_argument("--id", default=None, help="print one full delta")
     deltas_parser.add_argument("--json", action="store_true")
 
+    versions_parser = sub.add_parser("versions", help="print the graph version chain")
+    versions_parser.add_argument("--limit", type=int, default=20)
+    versions_parser.add_argument("--json", action="store_true")
+
     action_parser = sub.add_parser("action", help="run a sandboxed primitive")
     action_parser.add_argument(
         "action", choices=["read", "stat", "list", "exec", "write", "hash", "search"]
@@ -170,13 +174,38 @@ def main(argv: Sequence[str] | None = None) -> int:
                 print(json.dumps(summary, ensure_ascii=False, indent=2))
             else:
                 stats = summary["stats"]
-                print(f"snapshot: {summary['snapshot_id']}")
+                print(f"snapshot: {summary['snapshot_id']}  version: {summary.get('version', 0)}")
                 print(f"nodes: {stats['nodes']}  edges: {stats['edges']}")
                 print(f"node kinds: {stats['node_kinds']}")
                 print(f"edge kinds: {stats['edge_kinds']}")
                 last = summary.get("last_delta") or {}
                 if last:
-                    print(f"delta: {last.get('id')}  {last.get('summary')}")
+                    print(
+                        f"delta v{last.get('version', 0)}: "
+                        f"{last.get('id')}  {last.get('summary')}"
+                    )
+            return 0
+
+        if args.command == "versions":
+            store = StateStore(settings)
+            rows = store.list_versions(args.limit)
+            if getattr(args, "json", False):
+                print(
+                    json.dumps(
+                        {"ok": True, "version": store.summary().get("version", 0), "versions": rows},
+                        ensure_ascii=False,
+                        indent=2,
+                    )
+                )
+            else:
+                for row in rows:
+                    marker = "initial" if row.get("initial") else (
+                        "significant" if row.get("significant") else "idle"
+                    )
+                    print(
+                        f"v{row.get('version', 0):>3}  {row['id']}  "
+                        f"score={row['score']}  {marker}  {row['summary']}"
+                    )
             return 0
 
         if args.command == "deltas":

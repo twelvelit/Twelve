@@ -66,6 +66,7 @@
     busy: false,
     status: null,
     delta: { id: null, added: new Set(), changed: new Set(), info: null },
+    deltas: [],
   };
 
   function esc(value) {
@@ -158,6 +159,9 @@
         text: `Δ ${delta.significant ? "significant" : "idle"} · ${delta.score ?? 0}`,
         cls: delta.significant ? "warn" : "muted",
       });
+    }
+    if (status.graph?.version) {
+      pills.push({ text: `graph v${status.graph.version}`, cls: "muted" });
     }
     if (status.graph?.delta_count) {
       pills.push({ text: `deltas: ${status.graph.delta_count}`, cls: "muted" });
@@ -316,6 +320,44 @@
       info: summary || null,
     };
     renderDelta();
+    renderChain();
+    if (state.selectedId) renderNodeDetails();
+  }
+
+  async function loadVersions() {
+    try {
+      const payload = await api("/api/versions?limit=14");
+      state.deltas = payload.versions || [];
+    } catch (_) {
+      state.deltas = [];
+    }
+    renderChain();
+  }
+
+  function renderChain() {
+    const root = $("delta-chain");
+    if (!root) return;
+    if (!state.deltas.length) {
+      root.innerHTML = "";
+      return;
+    }
+    const rows = [...state.deltas].reverse().map((row) => {
+      const marker = row.initial ? "initial" : row.significant ? "significant" : "idle";
+      const active = row.id && row.id === state.delta.id ? " active" : "";
+      const kind = row.significant ? "warn" : "muted";
+      return `<div class="delta-version${active}" data-id="${esc(row.id || "")}">
+        <span class="version-tag">v${row.version ?? 0}</span>
+        <span class="version-summary">${esc(row.summary || marker)}</span>
+        <span class="pill ${kind}">${row.score ?? 0}</span>
+      </div>`;
+    }).join("");
+    root.innerHTML = `<div class="delta-chain-head">version chain</div>${rows}`;
+    for (const element of root.querySelectorAll(".delta-version")) {
+      element.addEventListener("click", () => {
+        const row = state.deltas.find((item) => item.id === element.dataset.id);
+        if (row) applyDelta(row);
+      });
+    }
   }
 
   function renderDelta() {
@@ -371,6 +413,7 @@
     state.byId = new Map(state.nodes.map((node) => [node.id, node]));
     initializePositions();
     applyDelta(payload.metadata?.last_delta);
+    await loadVersions();
     renderFilters();
     renderPills();
     updateVisible();

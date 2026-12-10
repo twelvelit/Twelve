@@ -530,11 +530,11 @@ def _action_log_samples(settings: Any, sandbox: Sandbox) -> list[Sample]:
 
 
 def _delta_samples(settings: Any, *, limit: int = 40) -> list[Sample]:
-    """Supervised samples from real graph transitions persisted by the store.
+    """Supervised samples from the real graph version chain.
 
-    Each delta is already computed from two successive real scans. The sample
-    encodes the transition shape and labels the delta-activity head with the
-    stored significance decision; no primitive is executed again.
+    Deltas are replayed in chronological order. Each sample sees the recent
+    deltas that preceded it, so the delta-activity head learns trend, idle
+    streaks and recurrence rather than isolated snapshots.
     """
     delta_dir = getattr(settings, "delta_dir", None)
     if not delta_dir:
@@ -542,31 +542,42 @@ def _delta_samples(settings: Any, *, limit: int = 40) -> list[Sample]:
     delta_dir = Path(delta_dir)
     if not delta_dir.exists():
         return []
+    rows: list[dict[str, Any]] = []
     try:
-        files = sorted(
-            delta_dir.glob("*.json"),
-            key=lambda path: path.stat().st_mtime,
-            reverse=True,
-        )
+        files = list(delta_dir.glob("*.json"))
     except OSError:
         return []
-    samples: list[Sample] = []
     for path in files:
-        if len(samples) >= limit:
-            break
         try:
-            delta = json.loads(path.read_text(encoding="utf-8"))
+            payload = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             continue
-        if not isinstance(delta, dict) or delta.get("initial"):
+        if isinstance(payload, dict):
+            rows.append(payload)
+    rows.sort(
+        key=lambda row: (
+            int(row.get("version", 0) or 0),
+            float(row.get("created_at", 0.0) or 0.0),
+        )
+    )
+    samples: list[Sample] = []
+    history: list[dict[str, Any]] = []
+    for delta in rows:
+        if delta.get("initial"):
+            history.append(delta)
             continue
         try:
             target, kind = delta_target(delta, settings)
             features = extract_delta_features(
-                delta, settings=settings, goal="defense", target=target,
+                delta,
+                settings=settings,
+                goal="defense",
+                target=target,
                 target_kind=kind,
+                history=history,
             )
         except Exception:
+            history.append(delta)
             continue
         significant = bool(delta.get("significant")) or float(
             delta.get("score", 0.0) or 0.0
@@ -585,11 +596,17 @@ def _delta_samples(settings: Any, *, limit: int = 40) -> list[Sample]:
                 labels=labels,
                 allowed=True,
                 success=significant,
-                outcome={"delta_id": delta.get("id"), "score": delta.get("score")},
+                outcome={
+                    "delta_id": delta.get("id"),
+                    "version": int(delta.get("version", 0) or 0),
+                    "score": delta.get("score"),
+                    "history_depth": len(history),
+                },
                 source="graph_delta",
             )
         )
-    return samples
+        history.append(delta)
+    return samples[-max(1, int(limit)) :]
 
 
 def _prepare_curriculum(settings: Any, root: Path) -> None:

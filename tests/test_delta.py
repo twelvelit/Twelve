@@ -98,14 +98,26 @@ class DeltaTests(unittest.TestCase):
         self.assertNotEqual(last["id"], first_delta["id"])
         self.assertEqual(second["metadata"]["last_delta"]["id"], last["id"])
         self.assertEqual(second["delta_count"], 2)
+        self.assertEqual(first["version"], 1)
+        self.assertEqual(second["version"], 2)
+        self.assertEqual(last["version"], 2)
+        self.assertEqual(second["metadata"]["parent_snapshot"], first["snapshot_id"])
 
         loaded = store.load_delta(last["id"])
         self.assertEqual(loaded["counts"]["changed_nodes"], 1)
+        self.assertEqual(loaded["version"], 2)
         deltas = store.list_deltas(10)
         self.assertEqual(len(deltas), 2)
         recent = store.recent_deltas(10)
         self.assertEqual([row["id"] for row in recent], [last["id"]])
+        versions = store.list_versions(10)
+        self.assertEqual([row["version"] for row in versions], [1, 2])
+        self.assertEqual(versions[-1]["id"], last["id"])
         self.assertEqual(store.summary()["last_delta"]["id"], last["id"])
+
+        reopened = StateStore(self.settings)
+        self.assertEqual(reopened.summary()["version"], 2)
+        self.assertEqual(reopened.list_versions(10)[-1]["id"], last["id"])
 
     def test_delta_features_are_appended_without_moving_base(self) -> None:
         before = _graph()
@@ -127,24 +139,48 @@ class DeltaTests(unittest.TestCase):
             self.assertGreaterEqual(vector[position], 0.0)
             self.assertLessEqual(vector[position], 1.0)
 
+    def test_delta_history_features_describe_the_chain(self) -> None:
+        initial = compare_graphs(None, _graph(), initial=True, to_snapshot="s1")
+        first = compare_graphs(_graph(), _graph(mode=0o600), to_snapshot="s2")
+        first["version"] = 2
+        second = compare_graphs(_graph(mode=0o600), _graph(mode=0o600), to_snapshot="s3")
+        second["version"] = 3
+        vector = extract_delta_features(
+            second, settings=self.settings, history=[initial, first]
+        )
+        index = {name: position for position, name in enumerate(FEATURE_NAMES)}
+        self.assertEqual(len(vector), len(FEATURE_NAMES))
+        self.assertEqual(vector[index["delta:hist_prev_significant"]], 1.0)
+        self.assertGreater(vector[index["delta:hist_chain"]], 0.0)
+        self.assertGreater(vector[index["delta:hist_significant_rate"]], 0.0)
+        empty = extract_delta_features(second, settings=self.settings)
+        self.assertEqual(empty[index["delta:hist_chain"]], 0.0)
+        self.assertEqual(empty[index["delta:hist_prev_significant"]], 0.0)
+
     def test_dataset_uses_persisted_delta_as_transition_sample(self) -> None:
         store = StateStore(self.settings)
         store.set_graph(_graph())
         store.set_graph(_graph(mode=0o777))
-        latest = store.summary()["last_delta"]
-        delta = store.load_delta(latest["id"])
-        target = self.settings.delta_dir / f"{delta['id']}.json"
+        store.set_graph(_graph(mode=0o777))
+        latest = store.load_delta(store.summary()["last_delta"]["id"])
+        target = self.settings.delta_dir / f"{latest['id']}.json"
         self.assertTrue(target.exists())
 
         samples = _delta_samples(self.settings)
-        self.assertEqual(len(samples), 1)
-        sample = samples[0]
+        self.assertEqual(len(samples), 2)
+        sample = samples[-1]
         self.assertEqual(sample.action, "observe")
         self.assertEqual(sample.source, "graph_delta")
-        self.assertEqual(sample.labels["oracle_delta_activity"], 1.0)
-        self.assertTrue(sample.success)
+        self.assertEqual(sample.labels["oracle_delta_activity"], 0.0)
+        self.assertEqual(sample.outcome["version"], 3)
+        self.assertEqual(sample.outcome["history_depth"], 2)
         self.assertEqual(len(sample.features), len(FEATURE_NAMES))
-        self.assertEqual(sample.note, delta["summary"])
+        index = {name: position for position, name in enumerate(FEATURE_NAMES)}
+        self.assertEqual(sample.features[index["delta:hist_prev_significant"]], 1.0)
+        significant = samples[0]
+        self.assertEqual(significant.labels["oracle_delta_activity"], 1.0)
+        self.assertEqual(significant.outcome["version"], 2)
+        self.assertEqual(significant.outcome["history_depth"], 1)
 
 
 if __name__ == "__main__":

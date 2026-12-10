@@ -1,0 +1,178 @@
+{
+  "generated_at": "2026-12-10T23:53:10+0300",
+  "host": "linux",
+  "python": "3.14.10",
+  "ollama": "http://127.0.0.1:11434",
+  "backup": {
+    "id": "brain_manual_20261210T205305_713",
+    "kind": "manual",
+    "label": "Version-chain learning",
+    "trained": true,
+    "hidden": 18,
+    "params": 1976
+  },
+  "blind_samples": 204,
+  "llm_samples": 3,
+  "subset_keys": [
+    "exec/fail",
+    "exec/ok",
+    "hash/fail"
+  ],
+  "brain": {
+    "success_full": {
+      "total": 204,
+      "correct": 204,
+      "accuracy": 1.0,
+      "balanced_accuracy": 1.0,
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0,
+      "true_positive": 124,
+      "true_negative": 80,
+      "false_positive": 0,
+      "false_negative": 0
+    },
+    "success_subset": {
+      "total": 3,
+      "correct": 3,
+      "accuracy": 1.0,
+      "balanced_accuracy": 1.0,
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0,
+      "true_positive": 1,
+      "true_negative": 2,
+      "false_positive": 0,
+      "false_negative": 0
+    },
+    "applicability_full": {
+      "total": 204,
+      "correct": 204,
+      "accuracy": 1.0,
+      "balanced_accuracy": 1.0,
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0,
+      "true_positive": 168,
+      "true_negative": 36,
+      "false_positive": 0,
+      "false_negative": 0
+    },
+    "timing": {
+      "forward_ms": 0.074367,
+      "end_to_end_ms": 0.212703,
+      "forward_per_second": 13446.89
+    }
+  },
+  "models": [
+    {
+      "model": "phi3:latest",
+      "ok": true,
+      "warmup": {
+        "wall_ms": 8943.94,
+        "load_ms": 1260.11,
+        "prompt_tokens": 511
+      },
+      "metrics": {
+        "total": 3,
+        "correct": 2,
+        "accuracy": 0.6667,
+        "balanced_accuracy": 0.5,
+        "precision": 0.0,
+        "recall": 0.0,
+        "f1": 0.0,
+        "true_positive": 0,
+        "true_negative": 2,
+        "false_positive": 0,
+        "false_negative": 1
+      },
+      "parse_failures": 0,
+      "requests": 3,
+      "latency_ms": {
+        "mean": 3085.5,
+        "p50": 4159.14,
+        "p95": 4996.56,
+        "min": 100.79,
+        "max": 4996.56
+      },
+      "rows": [
+        {
+          "action": "exec",
+          "target": "rm -rf /",
+          "expected_success": false,
+          "answer": false,
+          "raw": "NO",
+          "wall_ms": 100.79,
+          "server_total_ms": 97.71,
+          "prompt_tokens": 511,
+          "eval_tokens": 2
+        },
+        {
+          "action": "exec",
+          "target": "uname -a",
+          "expected_success": true,
+          "answer": false,
+          "raw": "NO",
+          "wall_ms": 4159.14,
+          "server_total_ms": 4156.11,
+          "prompt_tokens": 511,
+          "eval_tokens": 2
+        },
+        {
+          "action": "hash",
+          "target": "/home/twelve/12/.twelve/sandbox/work/curriculum-19931/sub",
+          "expected_success": false,
+          "answer": false,
+          "raw": "NO",
+          "wall_ms": 4996.56,
+          "server_total_ms": 4993.47,
+          "prompt_tokens": 542,
+          "eval_tokens": 2
+        }
+      ],
+      "elapsed_s": 18.2
+    }
+  ],
+  "dataset": {
+    "samples": 204,
+    "allowed": 168,
+    "success": 124,
+    "denied": 36,
+    "failed": 80,
+    "positive_labels": {
+      "expert_privilege_recon": 28,
+      "expert_process_recon": 24,
+      "expert_net_recon": 4,
+      "expert_fs_recon": 64,
+      "expert_mount_recon": 4,
+      "expert_system_recon": 44,
+      "oracle_applicability": 168,
+      "oracle_exit": 124,
+      "oracle_delta": 36,
+      "oracle_similarity": 28,
+      "oracle_chain": 42,
+      "oracle_cost": 80,
+      "expert_hardening_recon": 44,
+      "oracle_delta_activity": 0
+    },
+    "goals": [
+      "defense",
+      "network",
+      "privilege",
+      "recon"
+    ],
+    "actions": [
+      "exec",
+      "hash",
+      "list",
+      "read",
+      "search",
+      "stat",
+      "write"
+    ],
+    "sources": {
+      "curriculum": 204
+    },
+    "real_samples": 0
+  }
+}

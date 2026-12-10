@@ -159,6 +159,13 @@ class TwelveApp:
     def delta(self, delta_id: str) -> dict[str, Any]:
         return {"ok": True, "delta": self.store.load_delta(delta_id)}
 
+    def versions(self, limit: int = 20) -> dict[str, Any]:
+        return {
+            "ok": True,
+            "version": self.store.summary().get("version", 0),
+            "versions": self.store.list_versions(limit),
+        }
+
     # ------------------------------------------------------------------ AI layer
     def ai_status(self) -> dict[str, Any]:
         return {"ok": True, **self.ai.summary()}
@@ -329,6 +336,10 @@ class TwelveRequestHandler(BaseHTTPRequestHandler):
             if path == "/api/deltas":
                 limit = _query_int(query, "limit", 20) or 20
                 self._send_json(self.app.deltas(limit))
+                return
+            if path == "/api/versions":
+                limit = _query_int(query, "limit", 20) or 20
+                self._send_json(self.app.versions(limit))
                 return
             if path.startswith("/api/deltas/"):
                 delta_id = path[len("/api/deltas/") :]
