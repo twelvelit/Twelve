@@ -29,6 +29,8 @@
     audit: "#6ee7b7",
     backup: "#f59e0b",
     restore: "#fb7185",
+    quarantine: "#fb7185",
+    immune: "#f97316",
     action: "#94a3b8",
   };
 
@@ -243,6 +245,7 @@
       ["pending", (architecture.pending || []).join(", ") || "none"],
       ["deltas", status.deltas],
       ["backups", status.backups],
+      ["quarantine", status.quarantine],
     ].filter(([, value]) => value !== undefined && value !== null && value !== "");
     root.innerHTML = rows.map(([key, value]) => `
       <div class="feature"><span class="k">${esc(key)}</span><span class="v">${esc(value)}</span></div>
@@ -282,11 +285,12 @@
       return;
     }
     root.innerHTML = backups.map((backup) => `
-      <div class="backup ${backup.current ? "current" : ""} ${backup.golden ? "golden" : ""}">
+      <div class="backup ${backup.current ? "current" : ""} ${backup.golden ? "golden" : ""} ${backup.quarantined ? "quarantined" : ""}">
         <div class="backup-head">
           <span class="dot" style="background:${backup.golden ? COLORS.golden : backup.current ? "var(--accent)" : "var(--muted)"}"></span>
           <span class="backup-label" title="${esc(backup.id)}">${esc(backup.label || backup.id)}</span>
           <span class="backup-kind">${esc(backup.kind)}</span>
+          ${backup.quarantined ? '<span class="pill warn">quarantined</span>' : ""}
         </div>
         <div class="backup-meta">
           <span>eff ${num(backup.efficiency, 3)}</span>
@@ -297,13 +301,52 @@
         <div class="scorebar"><div class="fill" style="width:${pct(backup.efficiency).replace("%", "")}%"></div></div>
         <div class="backup-foot">
           <span class="muted small">${esc(fmtTime(backup.created_at))}</span>
-          <button class="ghost small-btn" data-restore="${esc(backup.id)}">${backup.golden ? "Restore" : "Restore"}</button>
+          <span class="backup-actions">
+            ${!backup.golden && !backup.quarantined ? `<button class="ghost small-btn" data-quarantine="${esc(backup.id)}" data-current="${backup.current ? "1" : ""}">Quarantine</button>` : ""}
+            <button class="ghost small-btn" data-restore="${esc(backup.id)}">${backup.golden ? "Restore" : "Restore"}</button>
+          </span>
         </div>
       </div>
     `).join("");
     for (const button of root.querySelectorAll("[data-restore]")) {
       button.addEventListener("click", () => restore(button.dataset.restore));
     }
+    for (const button of root.querySelectorAll("[data-quarantine]")) {
+      button.addEventListener("click", () =>
+        quarantineLine(button.dataset.quarantine, button.dataset.current === "1"),
+      );
+    }
+  }
+
+  function renderQuarantine() {
+    const root = $("brain-quarantine");
+    if (!root || !state.model) return;
+    const rows = state.model.quarantine || [];
+    const count = $("brain-quarantine-count");
+    if (count) count.textContent = `${rows.length} line(s)`;
+    if (!rows.length) {
+      root.innerHTML = '<span class="muted">No quarantined lines.</span>';
+      return;
+    }
+    root.innerHTML = rows.slice(0, 20).map((row) => `
+      <div class="backup quarantined">
+        <div class="backup-head">
+          <span class="dot" style="background:#fb7185"></span>
+          <span class="backup-label" title="${esc(row.id)}">${esc(row.backup_id || row.id)}</span>
+          <span class="backup-kind">${esc(row.category)}</span>
+        </div>
+        <div class="backup-meta">
+          <span>${esc(row.status)}</span>
+          <span>eff ${num(row.metrics?.efficiency, 3)}</span>
+          <span>blind ${num(row.metrics?.blind_accuracy, 3)}</span>
+        </div>
+        ${row.bisection ? `<div class="muted small">bisect ${esc(row.bisection.metric || "?")} · first bad ${esc(row.bisection.first_true?.id || "?")} · stable ${esc(row.bisection.last_false?.id || "golden_base")}</div>` : ""}
+        <div class="backup-foot">
+          <span class="muted small">${esc(row.reason || "")}</span>
+          <span class="muted small">${row.restored_to ? `→ ${esc(row.restored_to)}` : ""}</span>
+        </div>
+      </div>
+    `).join("");
   }
 
   function renderFeatures() {
@@ -390,6 +433,7 @@
     renderInfo();
     renderGolden();
     renderBackups();
+    renderQuarantine();
     renderFeatures();
     renderChain();
     renderLegend();
@@ -735,7 +779,7 @@
 
   function setBusy(busy) {
     state.busy = busy;
-    for (const id of ["brain-train-btn", "brain-evolve-btn", "brain-audit-module-btn", "brain-audit-btn", "brain-backup-btn"]) {
+    for (const id of ["brain-train-btn", "brain-evolve-btn", "brain-audit-module-btn", "brain-audit-btn", "brain-immune-btn", "brain-backup-btn"]) {
       const button = $(id);
       if (button) button.disabled = busy;
     }
@@ -812,6 +856,31 @@
     setLog(`blind audit ${result.verdict}`, result.verdict === "pass" ? "good" : "error");
   }
 
+  async function immune() {
+    const result = await runOperation("immune check", () => api("/api/brain/immune", {
+      method: "POST",
+      body: JSON.stringify({}),
+    }));
+    if (result.verdict === "pass") {
+      setOpStatus(
+        `immunity ok · blind ${num(result.audit?.current?.blind_accuracy, 3)} · no quarantine`,
+        "good",
+      );
+      setLog("immune check passed · no rollback", "good");
+    } else {
+      const q = result.quarantine;
+      setOpStatus(
+        `immunity alert · ${result.action} · ${result.category || "anomaly"} → ${result.current_id || "?"}`,
+        "error",
+      );
+      setLog(
+        q ? `quarantined ${q.backup_id} → ${q.restored_to || "no rollback"}` : `immune check: ${result.reason}`,
+        "error",
+      );
+    }
+    window.twelve?.refreshStatus?.().catch(() => {});
+  }
+
   async function auditModule() {
     const module = $("brain-module")?.value || "oracle_cost";
     const result = await runOperation("module audit", () => api("/api/brain/audit-module", {
@@ -852,6 +921,31 @@
     window.twelve?.refreshStatus?.().catch(() => {});
   }
 
+  async function quarantineLine(backupId, isCurrent) {
+    if (!backupId) return;
+    const restoreTo = isCurrent ? "golden_base" : null;
+    const note = isCurrent
+      ? " It is the current line, so the pointer rolls back to golden_base."
+      : "";
+    if (!window.confirm(`Quarantine ${backupId}? The line is archived, not deleted.${note}`)) return;
+    const result = await runOperation("quarantine", () => api("/api/brain/quarantine", {
+      method: "POST",
+      body: JSON.stringify({
+        backup_id: backupId,
+        reason: "Manual quarantine from Brain UI",
+        category: "manual",
+        source: "brain ui",
+        restore_to: restoreTo,
+      }),
+    }));
+    setOpStatus(
+      `quarantined · ${result.quarantine?.backup_id || backupId} · ${result.quarantine?.status || "quarantined"}`,
+      "error",
+    );
+    setLog(`quarantined ${backupId}${result.rolled_back ? " → golden_base" : ""}`, "error");
+    window.twelve?.refreshStatus?.().catch(() => {});
+  }
+
   // ------------------------------------------------------------------ events
   function bindEvents() {
     $("brain-fit-btn")?.addEventListener("click", fitGraph);
@@ -859,6 +953,7 @@
     $("brain-evolve-btn")?.addEventListener("click", evolve);
     $("brain-audit-module-btn")?.addEventListener("click", auditModule);
     $("brain-audit-btn")?.addEventListener("click", audit);
+    $("brain-immune-btn")?.addEventListener("click", immune);
     $("brain-backup-btn")?.addEventListener("click", createBackup);
 
     canvas.addEventListener("pointerdown", (event) => {

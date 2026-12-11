@@ -54,6 +54,10 @@ python3 -m twelve.cli brain-train --epochs 24
 python3 -m twelve.cli brain-evolve --generations 3 --population 5
 python3 -m twelve.cli brain-evolve --generations 3 --population 5 --architecture --llm-model phi3:latest
 python3 -m twelve.cli brain-audit
+python3 -m twelve.cli brain-audit --quarantine-on-fail
+python3 -m twelve.cli brain-immune
+python3 -m twelve.cli brain-immune-status
+python3 -m twelve.cli brain-quarantine-list
 python3 -m twelve.cli brain-audit-module --module oracle_cost --llm-model phi3:latest
 python3 -m twelve.cli brain-backup --label "checkpoint"
 python3 -m twelve.cli brain-restore golden_base
@@ -322,6 +326,26 @@ The brain lives in `twelve/brain/` and is versioned `neural-0.4`.
   checks: not below golden, applicability ≥ 0.7, calibration ≤ 0.3 and
   efficiency ≥ 0.45.
 
+### Quarantine and the immune protocol
+
+- A failed blind audit can fork the current line instead of deleting it.
+  `brain-immune` runs the audit, classifies the failure (`bad_mutation`,
+  `bad_direction`, `bad_evaluator`, `bad_curriculum`, `bad_data_channel`,
+  `anomaly`) and, on failure, archives the line and rolls the pointer back to
+  the last line that passed bisection (or an explicit `--restore-to`, else
+  `golden_base`).
+- `.twelve/brain/quarantine/*.json` stores the immutable failure record:
+  category, reason, source, metrics, mutations, provenance and a compact
+  negative example for a future meta-controller. The full rejected payload is
+  kept under `quarantine/payloads/`, so the line survives backup rotation.
+- Quarantined backups are protected from the 80-checkpoint trim.
+  `brain-quarantine-list` shows archived lines and their negative examples.
+- Quarantine is deterministic and never asks the LLM. `brain-audit
+  --quarantine-on-fail` performs the same rollback after a manual audit; the
+  default audit stays read-only.
+- API: `GET/POST /api/brain/quarantine`, `GET/POST /api/brain/immune`. The
+  Brain UI lists quarantined lines and has an `Immune check` button.
+
 ## Benchmark: brain vs local LLM
 
 `tests/benchmark_vs_llm.py` (also `make bench`) asks the trained `oracle_exit`
@@ -371,7 +395,11 @@ world model replaces a general LLM.
 | GET | `/api/brain/backups` | backup list + event chain |
 | POST | `/api/brain/train` | train (`epochs`, `lr`, `seed`, `limit`, `label`) |
 | POST | `/api/brain/evolve` | evolve (`generations`, `population`, `structural`, `architecture`, `llm_model`, `epochs_per_candidate`) |
-| POST | `/api/brain/audit` | run the blind holdout protocol |
+| POST | `/api/brain/audit` | run the blind holdout protocol (`quarantine_on_fail`, `restore_to`) |
+| GET | `/api/brain/quarantine` | list quarantined lines and negative examples |
+| POST | `/api/brain/quarantine` | archive a line (`backup_id`, `reason`, `category`, `restore_to`) |
+| GET | `/api/brain/immune` | three-tier immune dashboard + quarantine state |
+| POST | `/api/brain/immune` | blind audit → quarantine → rollback on failure (`dry_run`) |
 | POST | `/api/brain/audit-module` | semantic LLM audit for one module (`module`, `llm_model`, `seed`, `limit`) |
 | POST | `/api/bisect` | graph/brain bisection (`mode`, `target` or `metric`/`direction`/`threshold`) |
 | POST | `/api/brain/backup` | create a manual immutable backup (`label`) |
@@ -423,7 +451,7 @@ curl -s -X POST http://127.0.0.1:8765/api/brain/evolve \
 ## Next phases (from the concept)
 
 1. Motor bridge: action IDs, target node IDs, modifiers, delta graph.
-2. Delta versioning and quarantine (bisection is implemented).
+2. Delta versioning (bisection and brain-lineage quarantine implemented).
 3. External oracle/LLM audit behind the blind protocol (not required now).
 4. Neurogenesis and the data channel — explicitly deferred, together with
    section 9 (“!?”), instincts and reflection.

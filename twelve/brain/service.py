@@ -18,13 +18,19 @@ from ..architecture import (
     architecture_info,
     pending_modules,
 )
+from ..bisect import bisect_brain
 from ..config import Settings
 from ..sandbox import Sandbox
 from . import llm_audit
 from .dataset import Dataset, build_datasets
 from .features import FEATURE_GROUPS, FEATURE_NAMES, default_probe, extract_features
 from .network import Brain
-from .store import GOLDEN_ID, BrainStore
+from .store import (
+    GOLDEN_ID,
+    QUARANTINE_CATEGORIES,
+    BrainStore,
+    quarantine_summary,
+)
 from .trainer import evaluate, train_network
 
 
@@ -63,6 +69,7 @@ class BrainService:
             "training": bool(current.get("training")),
             "mutations": len(current.get("mutations") or []),
             "backups": len(self.store.list_backups()),
+            "quarantine": len(self.store.list_quarantine(400)),
             "events": len(self.store.events(200)),
             "deltas": self._delta_signature()[0],
             "golden": {
@@ -194,6 +201,8 @@ class BrainService:
             "neurons": neurons,
             "heads": heads,
             "backups": self.store.list_backups(),
+            "quarantine": self.store.list_quarantine(40),
+            "negative_examples": self.store.negative_examples(40),
             "events": self.store.events(80),
             "last_event": last_event,
             "last_mutations": (last_event.get("data") or {}).get("mutations") or [],
@@ -819,7 +828,14 @@ class BrainService:
         }
 
     # ------------------------------------------------------------------ audit
-    def audit(self, *, seed: int = 12012, limit: int | None = None) -> dict[str, Any]:
+    def audit(
+        self,
+        *,
+        seed: int = 12012,
+        limit: int | None = None,
+        quarantine_on_fail: bool = False,
+        restore_to: str | None = None,
+    ) -> dict[str, Any]:
         with self._lock:
             _, val_set, blind_set = self._datasets(seed, limit)
             current_payload = self.store.current()
@@ -854,14 +870,27 @@ class BrainService:
                     "golden": _compact(golden),
                 },
             )
-            return {
+            result = {
                 "ok": True,
                 "verdict": verdict,
                 "criteria": criteria,
                 "current": current,
                 "golden": golden,
                 "blind_samples": len(blind_set.samples),
+                "quarantine": None,
             }
+            if verdict == "fail" and quarantine_on_fail:
+                if current_payload.get("id") == GOLDEN_ID:
+                    result["quarantine"] = {
+                        "skipped": "current line is the Golden Base",
+                    }
+                else:
+                    result["quarantine"] = self._quarantine_from_audit(
+                        result,
+                        restore_to=restore_to,
+                        current=self.store.current(),
+                    )
+            return result
 
     def audit_module(
         self,
@@ -957,6 +986,281 @@ class BrainService:
             payload = self.store.restore(backup_id)
             return {"ok": True, "backup": _summary(payload)}
 
+    # --------------------------------------------------------------- quarantine
+    def quarantine(
+        self,
+        backup_id: str | None = None,
+        *,
+        reason: str = "",
+        category: str = "manual",
+        source: str = "manual",
+        restore_to: str | None = None,
+        bisection: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        if category not in QUARANTINE_CATEGORIES:
+            raise ValueError(f"unknown quarantine category: {category}")
+        with self._lock:
+            record = self.store.quarantine_backup(
+                backup_id,
+                reason=reason,
+                category=category,
+                source=source,
+                restore_to=restore_to,
+                bisection=bisection,
+            )
+            return {
+                "ok": True,
+                "quarantine": quarantine_summary(record),
+                "current_id": self.store.current().get("id"),
+                "rolled_back": bool(record.get("restored_to")),
+            }
+
+    def list_quarantine(self, limit: int = 40) -> dict[str, Any]:
+        return {
+            "ok": True,
+            "quarantine": self.store.list_quarantine(limit),
+            "negative_examples": self.store.negative_examples(limit),
+        }
+
+    def immune_status(self) -> dict[str, Any]:
+        """Read-only dashboard for the three audit tiers and quarantine."""
+        events = self.store.events(160)
+        last_audit = next(
+            (event for event in events if event.get("type") == "audit"), {}
+        )
+        last_llm = next(
+            (
+                event
+                for event in events
+                if event.get("type") == "llm_audit"
+            ),
+            {},
+        )
+        last_quarantine = next(
+            (event for event in events if event.get("type") == "quarantine"), {}
+        )
+        quarantine = self.store.list_quarantine(40)
+        return {
+            "ok": True,
+            "stable_point": GOLDEN_ID,
+            "tiers": {
+                "oracle": {
+                    "status": "deterministic",
+                    "mode": "static expert/oracle consilium",
+                    "advisory": True,
+                    "last_verdict": None,
+                },
+                "blind": {
+                    "status": (last_audit.get("data") or {}).get("verdict", "unknown"),
+                    "mode": "seed-separated blind holdout",
+                    "advisory": False,
+                    "last_at": last_audit.get("ts"),
+                    "criteria": (last_audit.get("data") or {}).get("criteria") or {},
+                    "current": (last_audit.get("data") or {}).get("current") or {},
+                    "golden": (last_audit.get("data") or {}).get("golden") or {},
+                },
+                "llm": {
+                    "status": _llm_status(last_llm),
+                    "mode": "read-only semantic audit",
+                    "advisory": True,
+                    "last_at": last_llm.get("ts"),
+                    "message": last_llm.get("message"),
+                },
+            },
+            "quarantine": {
+                "count": len(quarantine),
+                "active": sum(
+                    1 for row in quarantine if row.get("status") != "archived"
+                ),
+                "last_at": last_quarantine.get("ts"),
+                "latest": quarantine[0] if quarantine else None,
+                "negative_examples": self.store.negative_examples(40),
+            },
+        }
+
+    def immune(
+        self,
+        *,
+        seed: int = 12012,
+        limit: int | None = None,
+        restore_to: str | None = None,
+        dry_run: bool = False,
+    ) -> dict[str, Any]:
+        """Deterministic immune check: blind audit → quarantine → rollback.
+
+        The LLM is never consulted here. A failed blind protocol forks the bad
+        line into quarantine and moves the current pointer to a stable backup.
+        """
+        with self._lock:
+            audit = self.audit(seed=seed, limit=limit)
+            current = self.store.current()
+            current_id = current.get("id")
+            if audit["verdict"] == "pass":
+                return {
+                    "ok": True,
+                    "verdict": "pass",
+                    "action": "none",
+                    "reason": "blind protocol passed",
+                    "current_id": current_id,
+                    "audit": audit,
+                    "quarantine": None,
+                }
+            bisection = self._immune_bisection(audit)
+            category = _quarantine_category(audit, bisection)
+            if current_id == GOLDEN_ID:
+                return {
+                    "ok": True,
+                    "verdict": "fail",
+                    "action": "none",
+                    "reason": "current line is the Golden Base; nothing to roll back to",
+                    "category": category,
+                    "current_id": current_id,
+                    "audit": audit,
+                    "quarantine": None,
+                }
+            target = self._stable_target(restore_to, bisection, exclude=current_id)
+            if dry_run:
+                return {
+                    "ok": True,
+                    "verdict": "fail",
+                    "action": "would_quarantine",
+                    "reason": "dry run; no files were changed",
+                    "category": category,
+                    "restore_to": target,
+                    "bisection": bisection,
+                    "current_id": current_id,
+                    "audit": audit,
+                    "quarantine": None,
+                }
+            record = self._quarantine_from_audit(
+                audit,
+                restore_to=restore_to,
+                current=current,
+                bisection=bisection,
+            )
+            return {
+                "ok": True,
+                "verdict": "fail",
+                "action": "quarantined_and_rolled_back",
+                "category": category,
+                "restore_to": record.get("restored_to"),
+                "bisection": bisection,
+                "current_id": self.store.current().get("id"),
+                "audit": audit,
+                "quarantine": record,
+            }
+
+    def _immune_bisection(self, audit: dict[str, Any]) -> dict[str, Any] | None:
+        """Locate the first bad backup for the failed blind criterion."""
+        criteria = audit.get("criteria") or {}
+        golden = audit.get("golden") or {}
+        if not criteria.get("blind_not_below_golden", True):
+            metric = "blind_accuracy"
+            direction = "below"
+            threshold = float(golden.get("blind_accuracy", 0.0)) - 0.03
+        elif not criteria.get("applicability", True):
+            metric, direction, threshold = "accuracy", "below", 0.7
+        elif not criteria.get("calibration", True):
+            metric, direction, threshold = "calibration_error", "above", 0.3
+        elif not criteria.get("not_below_random", True):
+            metric, direction, threshold = "efficiency", "below", 0.45
+        else:
+            return None
+        try:
+            return bisect_brain(
+                self.store,
+                metric=metric,
+                direction=direction,
+                threshold=threshold,
+            )
+        except (OSError, ValueError, KeyError, TypeError):
+            return None
+
+    def _stable_target(
+        self,
+        restore_to: str | None,
+        bisection: dict[str, Any] | None,
+        *,
+        exclude: str | None = None,
+    ) -> str:
+        """Pick the rollback point: explicit backup, last good line, or golden."""
+        if restore_to:
+            return restore_to
+        if bisection:
+            last_false = bisection.get("last_false") or {}
+            candidate = last_false.get("id")
+            if (
+                candidate
+                and candidate != GOLDEN_ID
+                and candidate != exclude
+                and last_false.get("value") is not None
+            ):
+                quarantined = {
+                    str(row.get("backup_id"))
+                    for row in self.store.quarantine_entries(400)
+                    if row.get("status") != "archived"
+                }
+                if candidate not in quarantined:
+                    try:
+                        self.store.get_backup(str(candidate))
+                    except (OSError, ValueError):
+                        pass
+                    else:
+                        return str(candidate)
+        return GOLDEN_ID
+
+    def _quarantine_from_audit(
+        self,
+        audit: dict[str, Any],
+        *,
+        restore_to: str | None,
+        current: dict[str, Any] | None = None,
+        bisection: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        payload = current or self.store.current()
+        if bisection is None:
+            bisection = self._immune_bisection(audit)
+        category = _quarantine_category(audit, bisection)
+        target = self._stable_target(
+            restore_to, bisection, exclude=payload.get("id")
+        )
+        failed = [
+            name
+            for name, passed in (audit.get("criteria") or {}).items()
+            if not passed
+        ]
+        reason = "blind protocol failed: " + (", ".join(failed) or "unknown criterion")
+        record = self.store.quarantine_backup(
+            payload.get("id"),
+            reason=reason,
+            category=category,
+            source="blind protocol",
+            restore_to=target,
+            bisection=bisection,
+        )
+        summary = quarantine_summary(record)
+        self.store.log_event(
+            "immune",
+            f"quarantined {payload.get('id')} · {category}"
+            + (f" · rolled back to {target}" if target else ""),
+            {
+                "quarantine_id": summary.get("id"),
+                "backup_id": payload.get("id"),
+                "category": category,
+                "criteria": audit.get("criteria") or {},
+                "restored_to": target,
+                "bisection": {
+                    "metric": (bisection or {}).get("metric"),
+                    "first_true": (bisection or {}).get("first_true"),
+                    "last_false": (bisection or {}).get("last_false"),
+                    "method": (bisection or {}).get("method"),
+                }
+                if bisection
+                else None,
+            },
+        )
+        return summary
+
     # ------------------------------------------------------------------ inference
     def predict_hypothesis(self, hypothesis: Any, context: Any) -> dict[str, Any]:
         action = hypothesis.action.action
@@ -992,6 +1296,43 @@ class BrainService:
             "hidden": [round(value, 6) for value in hidden],
             "features": len(features),
         }
+
+
+def _llm_status(event: dict[str, Any]) -> str:
+    if not event:
+        return "unknown"
+    data = event.get("data") or {}
+    audit = data.get("audit") if isinstance(data.get("audit"), dict) else data
+    if not audit.get("available", False):
+        return "unavailable"
+    return "useful" if audit.get("useful") else "not_useful"
+
+
+def _quarantine_category(
+    audit: dict[str, Any], bisection: dict[str, Any] | None = None
+) -> str:
+    """Map deterministic blind-audit failures to the protocol's causes."""
+    criteria = audit.get("criteria") or {}
+    if not criteria.get("calibration", True):
+        return "bad_evaluator"
+    if not criteria.get("blind_not_below_golden", True):
+        return "bad_direction" if _bad_span(bisection) == "cluster" else "bad_mutation"
+    if not criteria.get("applicability", True):
+        return "bad_curriculum"
+    if not criteria.get("not_below_random", True):
+        return "bad_direction"
+    return "anomaly"
+
+
+def _bad_span(bisection: dict[str, Any] | None) -> str:
+    """Distinguish a single bad mutation from a cluster/direction problem."""
+    if not bisection:
+        return "single"
+    first = (bisection.get("first_true") or {}).get("id")
+    tip = (bisection.get("range") or {}).get("to")
+    if first and tip and first != tip:
+        return "cluster"
+    return "single"
 
 
 def _measure(

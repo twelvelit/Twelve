@@ -278,7 +278,64 @@ class TwelveApp:
         seed = _clamp_int(payload.get("seed"), 1, 10_000_000, self.settings.brain_seed)
         limit = payload.get("limit")
         limit = None if limit in (None, 0) else _clamp_int(limit, 4, 500, 160)
-        return self._brain().audit(seed=seed, limit=limit)
+        restore_to = payload.get("restore_to")
+        if restore_to is not None and not isinstance(restore_to, str):
+            raise ValueError("restore_to must be a string")
+        return self._brain().audit(
+            seed=seed,
+            limit=limit,
+            quarantine_on_fail=bool(payload.get("quarantine_on_fail", False)),
+            restore_to=restore_to or None,
+        )
+
+    def brain_quarantine(self, payload: dict[str, Any]) -> dict[str, Any]:
+        backup_id = payload.get("backup_id") or payload.get("id")
+        if backup_id is not None and not isinstance(backup_id, str):
+            raise ValueError("backup_id must be a string")
+        reason = payload.get("reason") or "Manual quarantine"
+        category = payload.get("category") or "manual"
+        source = payload.get("source") or "manual"
+        restore_to = payload.get("restore_to")
+        for value, name in (
+            (reason, "reason"),
+            (category, "category"),
+            (source, "source"),
+        ):
+            if not isinstance(value, str):
+                raise ValueError(f"{name} must be a string")
+        if restore_to is not None and not isinstance(restore_to, str):
+            raise ValueError("restore_to must be a string")
+        bisection = payload.get("bisection")
+        if bisection is not None and not isinstance(bisection, dict):
+            raise ValueError("bisection must be an object")
+        return self._brain().quarantine(
+            backup_id or None,
+            reason=reason,
+            category=category,
+            source=source,
+            restore_to=restore_to or None,
+            bisection=bisection,
+        )
+
+    def brain_quarantine_list(self, limit: int = 40) -> dict[str, Any]:
+        return self._brain().list_quarantine(limit)
+
+    def brain_immune_status(self) -> dict[str, Any]:
+        return self._brain().immune_status()
+
+    def brain_immune(self, payload: dict[str, Any]) -> dict[str, Any]:
+        seed = _clamp_int(payload.get("seed"), 1, 10_000_000, self.settings.brain_seed)
+        limit = payload.get("limit")
+        limit = None if limit in (None, 0) else _clamp_int(limit, 4, 500, 160)
+        restore_to = payload.get("restore_to")
+        if restore_to is not None and not isinstance(restore_to, str):
+            raise ValueError("restore_to must be a string")
+        return self._brain().immune(
+            seed=seed,
+            limit=limit,
+            restore_to=restore_to or None,
+            dry_run=bool(payload.get("dry_run", False)),
+        )
 
     def brain_audit_module(self, payload: dict[str, Any]) -> dict[str, Any]:
         module_id = payload.get("module") or payload.get("module_id")
@@ -413,6 +470,13 @@ class TwelveRequestHandler(BaseHTTPRequestHandler):
             if path == "/api/brain/backups":
                 self._send_json(self.app.brain_backups())
                 return
+            if path == "/api/brain/quarantine":
+                limit = _query_int(query, "limit", 40) or 40
+                self._send_json(self.app.brain_quarantine_list(limit))
+                return
+            if path == "/api/brain/immune":
+                self._send_json(self.app.brain_immune_status())
+                return
             self._send_json({"ok": False, "error": "not found"}, HTTPStatus.NOT_FOUND)
         except FileNotFoundError as exc:
             self._send_json({"ok": False, "error": f"not found: {exc}"}, HTTPStatus.NOT_FOUND)
@@ -463,6 +527,12 @@ class TwelveRequestHandler(BaseHTTPRequestHandler):
                 return
             if path == "/api/brain/audit-module":
                 self._send_json(self.app.brain_audit_module(payload))
+                return
+            if path == "/api/brain/quarantine":
+                self._send_json(self.app.brain_quarantine(payload))
+                return
+            if path == "/api/brain/immune":
+                self._send_json(self.app.brain_immune(payload))
                 return
             if path == "/api/bisect":
                 self._send_json(self.app.bisect(payload))

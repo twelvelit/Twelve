@@ -15,6 +15,16 @@ from .network import MODEL_VERSION, Brain
 
 GOLDEN_ID = "golden_base"
 
+QUARANTINE_CATEGORIES = {
+    "bad_mutation",
+    "bad_direction",
+    "bad_evaluator",
+    "bad_curriculum",
+    "bad_data_channel",
+    "anomaly",
+    "manual",
+}
+
 
 class BrainStore:
     """Immutable backup files + a mutable current pointer.
@@ -28,11 +38,15 @@ class BrainStore:
         self.settings = settings
         self.root = Path(settings.brain_dir)
         self.backups_dir = self.root / "backups"
+        self.quarantine_dir = self.root / "quarantine"
+        self.quarantine_payloads = self.quarantine_dir / "payloads"
         self.current_path = self.root / "current.json"
         self.events_path = self.root / "events.jsonl"
         self._lock = threading.RLock()
         self.root.mkdir(parents=True, exist_ok=True)
         self.backups_dir.mkdir(parents=True, exist_ok=True)
+        self.quarantine_dir.mkdir(parents=True, exist_ok=True)
+        self.quarantine_payloads.mkdir(parents=True, exist_ok=True)
         self._ensure_initial()
 
     # ------------------------------------------------------------------ init
@@ -117,6 +131,11 @@ class BrainStore:
         with self._lock:
             items: list[dict[str, Any]] = []
             current_id = self.current().get("id")
+            quarantined = {
+                str(row.get("backup_id"))
+                for row in self.quarantine_entries(200)
+                if row.get("status") != "archived"
+            }
             for path in self.backups_dir.glob("*.json"):
                 try:
                     payload = self._read_json(path)
@@ -133,6 +152,7 @@ class BrainStore:
                         "parent_id": payload.get("parent_id"),
                         "current": payload.get("id") == current_id,
                         "golden": payload.get("id") == GOLDEN_ID,
+                        "quarantined": str(payload.get("id")) in quarantined,
                         "trained": bool(metrics.get("trained")),
                         "efficiency": metrics.get("efficiency", 0.0),
                         "accuracy": metrics.get("accuracy", 0.0),
@@ -173,6 +193,194 @@ class BrainStore:
             except ValueError:
                 continue
         return result[::-1]
+
+    # --------------------------------------------------------------- quarantine
+    def quarantine_entries(self, limit: int = 40) -> list[dict[str, Any]]:
+        """Return raw quarantine records, newest first."""
+        limit = max(1, min(400, int(limit)))
+        with self._lock:
+            files = sorted(
+                self.quarantine_dir.glob("*.json"),
+                key=lambda path: path.stat().st_mtime if path.exists() else 0.0,
+                reverse=True,
+            )
+            rows: list[dict[str, Any]] = []
+            for path in files[:limit]:
+                try:
+                    rows.append(self._read_json(path))
+                except (OSError, ValueError):
+                    continue
+            return rows
+
+    def list_quarantine(self, limit: int = 40) -> list[dict[str, Any]]:
+        return [
+            quarantine_summary(row)
+            for row in self.quarantine_entries(limit)
+        ]
+
+    def get_quarantine(
+        self, quarantine_id: str, *, include_payload: bool = True
+    ) -> dict[str, Any]:
+        self._validate_id(quarantine_id)
+        path = self.quarantine_dir / f"{quarantine_id}.json"
+        if not path.exists():
+            raise FileNotFoundError(quarantine_id)
+        record = self._read_json(path)
+        if not include_payload:
+            return quarantine_summary(record)
+        payload_path = self.quarantine_payloads / f"{quarantine_id}.json"
+        if payload_path.exists():
+            record = {**record, "payload": self._read_json(payload_path)}
+        return record
+
+    def quarantine_backup(
+        self,
+        backup_id: str | None = None,
+        *,
+        reason: str = "",
+        category: str = "manual",
+        source: str = "manual",
+        restore_to: str | None = None,
+        bisection: dict[str, Any] | None = None,
+        force: bool = False,
+    ) -> dict[str, Any]:
+        """Archive a bad line and optionally move the current pointer to safety.
+
+        The full backup payload is copied into quarantine storage, so the
+        rejected line survives backup rotation and can be inspected later. This
+        is a fork, not a delete: nothing is rewritten in place.
+        """
+        if category not in QUARANTINE_CATEGORIES:
+            raise ValueError(f"unknown quarantine category: {category}")
+        with self._lock:
+            target = self.get_backup(backup_id) if backup_id else self.current()
+            target_id = str(target.get("id") or "")
+            if not target_id:
+                raise ValueError("quarantined payload has no id")
+            if target_id == GOLDEN_ID:
+                raise ValueError("Golden Base is a trust point and cannot be quarantined")
+            if restore_to and restore_to == target_id:
+                raise ValueError("cannot restore to the quarantined line")
+            if restore_to:
+                self.get_backup(restore_to)
+            existing = next(
+                (
+                    row
+                    for row in self.quarantine_entries(400)
+                    if row.get("backup_id") == target_id
+                    and row.get("status") != "archived"
+                ),
+                None,
+            )
+            if existing is not None and not force:
+                if restore_to and not existing.get("restored_to"):
+                    restored = self.restore(restore_to)
+                    existing["status"] = "rolled_back"
+                    existing["restored_to"] = restore_to
+                    existing["restored_at"] = time.time()
+                    existing["restored_kind"] = restored.get("kind")
+                    self._write_json(
+                        self.quarantine_dir / f"{existing['id']}.json", existing
+                    )
+                    self.log_event(
+                        "quarantine",
+                        f"rolled back {target_id} to {restore_to}",
+                        {
+                            "quarantine_id": existing["id"],
+                            "backup_id": target_id,
+                            "category": existing.get("category"),
+                            "restored_to": restore_to,
+                        },
+                    )
+                return existing
+
+            record = {
+                "id": self._new_quarantine_id(),
+                "created_at": time.time(),
+                "status": "quarantined",
+                "category": category,
+                "reason": str(reason or "quarantined line")[:600],
+                "source": str(source or "manual")[:160],
+                "backup_id": target_id,
+                "label": target.get("label") or target_id,
+                "parent_id": target.get("parent_id"),
+                "architecture": target.get("architecture") or {},
+                "metrics": target.get("metrics") or {},
+                "topology": target.get("topology") or {},
+                "mutations": target.get("mutations") or [],
+                "provenance": target.get("provenance") or {},
+                "bisection": bisection or None,
+                "negative_example": _negative_example(target, category, reason),
+                "restored_to": None,
+                "restored_at": None,
+            }
+            self._write_json(
+                self.quarantine_payloads / f"{record['id']}.json", target
+            )
+            self._write_json(
+                self.quarantine_dir / f"{record['id']}.json", record
+            )
+            if restore_to:
+                restored = self.restore(restore_to)
+                record["status"] = "rolled_back"
+                record["restored_to"] = restore_to
+                record["restored_at"] = time.time()
+                record["restored_kind"] = restored.get("kind")
+                self._write_json(
+                    self.quarantine_dir / f"{record['id']}.json", record
+                )
+            self._trim_quarantine()
+            self.log_event(
+                "quarantine",
+                f"quarantined {target_id} · {category}"
+                + (f" · rolled back to {restore_to}" if restore_to else ""),
+                {
+                    "quarantine_id": record["id"],
+                    "backup_id": target_id,
+                    "category": category,
+                    "reason": record["reason"],
+                    "source": record["source"],
+                    "restored_to": restore_to,
+                    "efficiency": (record["metrics"] or {}).get("efficiency", 0.0),
+                },
+            )
+            return record
+
+    def negative_examples(self, limit: int = 40) -> list[dict[str, Any]]:
+        """Compact failure fingerprints for a future meta-controller."""
+        return [
+            row.get("negative_example") or {}
+            for row in self.list_quarantine(limit)
+            if row.get("negative_example")
+        ]
+
+    def _new_quarantine_id(self) -> str:
+        stamp = time.strftime("%Y%m%dT%H%M%S", time.gmtime())
+        millis = int((time.time() % 1) * 1000)
+        base = f"quar_{stamp}_{millis:03d}"
+        candidate = base
+        counter = 1
+        while (self.quarantine_dir / f"{candidate}.json").exists():
+            candidate = f"{base}_{counter:02d}"
+            counter += 1
+        return candidate
+
+    def _trim_quarantine(self, keep: int = 40) -> None:
+        files = sorted(
+            self.quarantine_dir.glob("*.json"),
+            key=lambda path: path.stat().st_mtime if path.exists() else 0.0,
+            reverse=True,
+        )
+        for path in files[keep:]:
+            try:
+                path.unlink()
+            except OSError:
+                pass
+            payload = self.quarantine_payloads / f"{path.stem}.json"
+            try:
+                payload.unlink()
+            except OSError:
+                pass
 
     # ------------------------------------------------------------------ write
     def save_current(
@@ -319,13 +527,18 @@ class BrainStore:
             key=lambda path: path.stat().st_mtime if path.exists() else 0.0,
             reverse=True,
         )
+        protected = {
+            str(row.get("backup_id"))
+            for row in self.quarantine_entries(400)
+            if row.get("status") != "archived"
+        }
         keep: list[Path] = [keep_golden] if keep_golden.exists() else []
         for path in files:
             if path == keep_golden:
                 continue
             keep.append(path)
         for path in keep[80:]:
-            if path == keep_golden:
+            if path == keep_golden or path.stem in protected:
                 continue
             try:
                 path.unlink()
@@ -351,6 +564,65 @@ class BrainStore:
 
     def _read_json(self, path: Path) -> dict[str, Any]:
         return json.loads(path.read_text(encoding="utf-8"))
+
+
+def quarantine_summary(record: dict[str, Any]) -> dict[str, Any]:
+    metrics = record.get("metrics") or {}
+    topology = record.get("topology") or {}
+    return {
+        "id": record.get("id"),
+        "created_at": record.get("created_at"),
+        "status": record.get("status"),
+        "category": record.get("category"),
+        "reason": record.get("reason"),
+        "source": record.get("source"),
+        "backup_id": record.get("backup_id"),
+        "label": record.get("label"),
+        "parent_id": record.get("parent_id"),
+        "architecture": record.get("architecture") or {},
+        "metrics": {
+            "efficiency": metrics.get("efficiency", 0.0),
+            "accuracy": metrics.get("accuracy", 0.0),
+            "blind_accuracy": metrics.get("blind_accuracy", 0.0),
+            "loss": metrics.get("loss", 0.0),
+            "calibration_error": metrics.get("calibration_error", 0.0),
+        },
+        "hidden": topology.get("hidden", 0),
+        "params": topology.get("params", 0),
+        "mutations": (record.get("mutations") or [])[:8],
+        "provenance": record.get("provenance") or {},
+        "bisection": record.get("bisection") or None,
+        "negative_example": record.get("negative_example") or {},
+        "restored_to": record.get("restored_to"),
+        "restored_at": record.get("restored_at"),
+        "restored_kind": record.get("restored_kind"),
+    }
+
+
+def _negative_example(
+    payload: dict[str, Any], category: str, reason: str
+) -> dict[str, Any]:
+    metrics = payload.get("metrics") or {}
+    provenance = payload.get("provenance") or {}
+    return {
+        "avoid": category,
+        "backup_id": payload.get("id"),
+        "label": payload.get("label"),
+        "module": provenance.get("module"),
+        "generation": provenance.get("generation"),
+        "mutations": [
+            str(row.get("type") or row.get("kind") or row)
+            for row in (payload.get("mutations") or [])[:8]
+        ],
+        "metrics": {
+            "efficiency": metrics.get("efficiency", 0.0),
+            "accuracy": metrics.get("accuracy", 0.0),
+            "blind_accuracy": metrics.get("blind_accuracy", 0.0),
+            "loss": metrics.get("loss", 0.0),
+            "calibration_error": metrics.get("calibration_error", 0.0),
+        },
+        "reason": str(reason or ""),
+    }
 
 
 def _untrained_metrics(brain: Brain) -> dict[str, Any]:

@@ -326,6 +326,41 @@ class HttpTests(unittest.TestCase):
         self.assertGreaterEqual(len(backups), 3)
 
         status, payload = self._post(
+            "/api/brain/quarantine",
+            {
+                "backup_id": trained_id,
+                "reason": "HTTP quarantine test",
+                "category": "bad_mutation",
+                "source": "http test",
+                "restore_to": "golden_base",
+            },
+        )
+        self.assertEqual(status, 200)
+        self.assertTrue(payload["ok"])
+        self.assertTrue(payload["rolled_back"])
+        self.assertEqual(payload["current_id"], "golden_base")
+        self.assertEqual(payload["quarantine"]["backup_id"], trained_id)
+
+        status, body, _ = self._get("/api/brain/quarantine?limit=10")
+        self.assertEqual(status, 200)
+        quarantine = json.loads(body.decode("utf-8"))
+        self.assertTrue(quarantine["ok"])
+        self.assertEqual(len(quarantine["negative_examples"]), 1)
+
+        status, body, _ = self._get("/api/brain/immune")
+        self.assertEqual(status, 200)
+        dashboard = json.loads(body.decode("utf-8"))
+        self.assertTrue(dashboard["ok"])
+        self.assertIn("blind", dashboard["tiers"])
+        self.assertEqual(dashboard["quarantine"]["count"], 1)
+
+        status, payload = self._post("/api/brain/immune", {"dry_run": True, "limit": 16})
+        self.assertEqual(status, 200)
+        self.assertIn(payload["verdict"], {"pass", "fail"})
+        self.assertEqual(payload["action"], "none")
+        self.assertEqual(payload["current_id"], "golden_base")
+
+        status, payload = self._post(
             "/api/brain/restore",
             {"backup_id": "golden_base"},
         )

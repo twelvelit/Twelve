@@ -526,6 +526,7 @@ input:focus, select:focus { border-color: #2f6f62; box-shadow: 0 0 0 2px rgba(11
 }
 .backup.current { border-color: #2a8a71; background: #0c1a17; }
 .backup.golden { box-shadow: inset 2px 0 0 rgba(251, 191, 36, .7); }
+.backup.quarantined { border-color: rgba(251, 113, 133, .5); background: #1a0d12; }
 .backup-head { display: flex; align-items: center; gap: 6px; }
 .backup-head .dot { width: 7px; height: 7px; border-radius: 50%; flex: none; }
 .backup-label {
@@ -552,6 +553,7 @@ input:focus, select:focus { border-color: #2f6f62; box-shadow: 0 0 0 2px rgba(11
   font-size: 9px;
 }
 .backup-foot { display: flex; align-items: center; justify-content: space-between; margin-top: 4px; }
+.backup-actions { display: flex; gap: 5px; }
 .backup .scorebar { margin: 3px 0; }
 
 .golden-card {

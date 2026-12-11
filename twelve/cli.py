@@ -12,7 +12,7 @@ from .ai.engine import ExpertSystem
 from .architecture import MODULE_SPECS
 from .bisect import BRAIN_METRICS, GRAPH_OPS, bisect_brain, bisect_graph
 from .brain.service import BrainService
-from .brain.store import BrainStore
+from .brain.store import QUARANTINE_CATEGORIES, BrainStore
 from .builder import GraphBuilder
 from .config import Settings, settings as default_settings
 from .sandbox import Sandbox, SandboxError
@@ -150,7 +150,52 @@ def build_parser() -> argparse.ArgumentParser:
     brain_audit_parser = sub.add_parser("brain-audit", help="run the blind holdout protocol")
     brain_audit_parser.add_argument("--seed", type=int, default=default_settings.brain_seed)
     brain_audit_parser.add_argument("--limit", type=int, default=None)
+    brain_audit_parser.add_argument(
+        "--quarantine-on-fail",
+        action="store_true",
+        help="archive the current line and roll back when the blind audit fails",
+    )
+    brain_audit_parser.add_argument(
+        "--restore-to", default=None, help="stable backup used for rollback"
+    )
     brain_audit_parser.add_argument("--json", action="store_true")
+
+    quarantine_parser = sub.add_parser(
+        "brain-quarantine", help="archive a bad line and optionally roll back"
+    )
+    quarantine_parser.add_argument(
+        "--backup", default=None, help="backup id (default: current)"
+    )
+    quarantine_parser.add_argument("--reason", default="Manual quarantine")
+    quarantine_parser.add_argument(
+        "--category", choices=sorted(QUARANTINE_CATEGORIES), default="manual"
+    )
+    quarantine_parser.add_argument("--source", default="manual")
+    quarantine_parser.add_argument(
+        "--restore-to",
+        default=None,
+        help="stable backup id to restore after quarantining",
+    )
+    quarantine_parser.add_argument("--json", action="store_true")
+
+    quarantine_list_parser = sub.add_parser(
+        "brain-quarantine-list", help="list quarantined lines and negative examples"
+    )
+    quarantine_list_parser.add_argument("--limit", type=int, default=40)
+    quarantine_list_parser.add_argument("--json", action="store_true")
+
+    immune_parser = sub.add_parser(
+        "brain-immune", help="blind audit, then quarantine and roll back on failure"
+    )
+    immune_parser.add_argument("--seed", type=int, default=default_settings.brain_seed)
+    immune_parser.add_argument("--limit", type=int, default=None)
+    immune_parser.add_argument("--restore-to", default=None)
+    immune_parser.add_argument("--dry-run", action="store_true")
+    immune_parser.add_argument("--json", action="store_true")
+
+    sub.add_parser(
+        "brain-immune-status", help="show the three audit tiers and quarantine state"
+    ).add_argument("--json", action="store_true")
 
     module_audit_parser = sub.add_parser(
         "brain-audit-module",
@@ -430,6 +475,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             payload = {
                 "status": brain.status(),
                 "backups": brain.store.list_backups(),
+                "quarantine": brain.store.list_quarantine(40),
                 "events": brain.store.events(40),
             }
             if getattr(args, "json", False):
@@ -448,6 +494,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                     f"sparsity: {topology.get('sparsity', 0)}"
                 )
                 print(f"backups: {len(payload['backups'])}")
+                print(f"quarantine: {len(payload['quarantine'])}")
                 for row in payload["backups"][:10]:
                     print(
                         f"  {'*' if row['current'] else ' '} {row['id']} "
@@ -513,7 +560,12 @@ def main(argv: Sequence[str] | None = None) -> int:
             return 0
 
         if args.command == "brain-audit":
-            result = _brain(settings).audit(seed=args.seed, limit=args.limit)
+            result = _brain(settings).audit(
+                seed=args.seed,
+                limit=args.limit,
+                quarantine_on_fail=getattr(args, "quarantine_on_fail", False),
+                restore_to=getattr(args, "restore_to", None),
+            )
             if getattr(args, "json", False):
                 print(json.dumps(result, ensure_ascii=False, indent=2))
             else:
@@ -525,6 +577,86 @@ def main(argv: Sequence[str] | None = None) -> int:
                     f"golden: {result['golden']['efficiency']}"
                 )
                 print(f"blind samples: {result['blind_samples']}")
+                quarantine = result.get("quarantine")
+                if quarantine:
+                    print(
+                        f"quarantine: {quarantine.get('id')} "
+                        f"{quarantine.get('category')} → {quarantine.get('restored_to')}"
+                    )
+            return 0
+
+        if args.command == "brain-quarantine":
+            result = _brain(settings).quarantine(
+                getattr(args, "backup", None),
+                reason=args.reason,
+                category=args.category,
+                source=args.source,
+                restore_to=getattr(args, "restore_to", None),
+            )
+            if getattr(args, "json", False):
+                print(json.dumps(result, ensure_ascii=False, indent=2))
+            else:
+                row = result["quarantine"]
+                print(f"quarantine: {row['id']}  {row['category']}  {row['backup_id']}")
+                print(f"reason: {row['reason']}")
+                print(f"status: {row['status']}")
+                if row.get("restored_to"):
+                    print(f"rolled back to: {row['restored_to']}")
+                print(f"current: {result['current_id']}")
+            return 0
+
+        if args.command == "brain-quarantine-list":
+            result = _brain(settings).list_quarantine(args.limit)
+            if getattr(args, "json", False):
+                print(json.dumps(result, ensure_ascii=False, indent=2))
+            else:
+                rows = result["quarantine"]
+                print(f"quarantine: {len(rows)}")
+                for row in rows:
+                    print(
+                        f"  {row['id']}  {row['category']}  {row['backup_id']}  "
+                        f"{row['status']}  {row['reason']}"
+                    )
+                print(f"negative examples: {len(result['negative_examples'])}")
+            return 0
+
+        if args.command == "brain-immune-status":
+            result = _brain(settings).immune_status()
+            if getattr(args, "json", False):
+                print(json.dumps(result, ensure_ascii=False, indent=2))
+            else:
+                for name, tier in result["tiers"].items():
+                    print(
+                        f"{name:>6}: {tier.get('status')}  "
+                        f"advisory={tier.get('advisory')}"
+                    )
+                state = result["quarantine"]
+                print(
+                    f"quarantine: {state['count']} total / {state['active']} active  "
+                    f"stable={result['stable_point']}"
+                )
+            return 0
+
+        if args.command == "brain-immune":
+            result = _brain(settings).immune(
+                seed=args.seed,
+                limit=args.limit,
+                restore_to=getattr(args, "restore_to", None),
+                dry_run=getattr(args, "dry_run", False),
+            )
+            if getattr(args, "json", False):
+                print(json.dumps(result, ensure_ascii=False, indent=2))
+            else:
+                print(f"verdict: {result['verdict']}  action: {result['action']}")
+                if result.get("reason"):
+                    print(f"reason: {result['reason']}")
+                if result.get("category"):
+                    print(f"category: {result['category']}")
+                if result.get("restore_to"):
+                    print(f"restore to: {result['restore_to']}")
+                if result.get("quarantine"):
+                    print(f"quarantine: {result['quarantine']['id']}")
+                print(f"current: {result['current_id']}")
             return 0
 
         if args.command == "brain-audit-module":
