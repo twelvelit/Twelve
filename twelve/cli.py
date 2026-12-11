@@ -9,6 +9,7 @@ from typing import Sequence
 from .actions import ActionExecutor
 from .agent import AgentWorkflow
 from .ai.engine import ExpertSystem
+from .ai.neural import neural_status, train_applicability
 from .architecture import MODULE_SPECS
 from .bisect import BRAIN_METRICS, GRAPH_OPS, bisect_brain, bisect_graph
 from .brain.service import BrainService
@@ -16,8 +17,10 @@ from .brain.store import QUARANTINE_CATEGORIES, BrainStore
 from .builder import GraphBuilder
 from .config import Settings, settings as default_settings
 from .evolution import MODULE_CANDIDATES
+from .language import ChatService
 from .primitives import PRIMITIVE_CANDIDATES
 from .sandbox import Sandbox, SandboxError
+from .self_model import SelfModel
 from .server import serve
 from .store import StateStore
 
@@ -249,6 +252,65 @@ def build_parser() -> argparse.ArgumentParser:
         "--all", action="store_true", help="audit every reviewed candidate"
     )
     evolve_primitives_parser.add_argument("--json", action="store_true")
+
+    chat_parser = sub.add_parser(
+        "chat",
+        help="talk to Twelve; human text and teacher answers train the dialogue model",
+    )
+    chat_parser.add_argument("message", nargs="?", default=None, help="single message")
+    chat_parser.add_argument("--no-learn", action="store_true", help="do not train this turn")
+    chat_parser.add_argument("--no-teacher", action="store_true", help="never ask the LLM")
+    chat_parser.add_argument("--seed", type=int, default=None)
+    chat_parser.add_argument("--json", action="store_true")
+
+    accept_parser = sub.add_parser(
+        "chat-accept",
+        help="accept the last bot reply and train on it as human-vetted text",
+    )
+    accept_parser.add_argument("--json", action="store_true")
+
+    sub.add_parser("self-status", help="show the shared self-model").add_argument(
+        "--json", action="store_true"
+    )
+    sub.add_parser(
+        "reflect", help="deterministically summarize real experience into the self-model"
+    ).add_argument("--json", action="store_true")
+    sub.add_parser("language-status", help="show the character dialogue model").add_argument(
+        "--json", action="store_true"
+    )
+
+    language_train_parser = sub.add_parser(
+        "language-train",
+        help="retrain the character dialogue model on the seed corpus and vetted turns",
+    )
+    language_train_parser.add_argument("--epochs", type=int, default=10)
+    language_train_parser.add_argument("--json", action="store_true")
+
+    workspace_list_parser = sub.add_parser(
+        "workspace-list", help="list files in the isolated writable workspace"
+    )
+    workspace_list_parser.add_argument("--json", action="store_true")
+
+    workspace_write_parser = sub.add_parser(
+        "workspace-write", help="write a file inside the isolated writable workspace"
+    )
+    workspace_write_parser.add_argument("path")
+    workspace_write_parser.add_argument("--content", default="")
+    workspace_write_parser.add_argument("--append", action="store_true")
+    workspace_write_parser.add_argument("--json", action="store_true")
+
+    sub.add_parser(
+        "neural-status", help="show the neural applicability scorer"
+    ).add_argument("--json", action="store_true")
+
+    neural_train_parser = sub.add_parser(
+        "neural-train",
+        help="train a small neural applicability scorer on real sandbox outcomes",
+    )
+    neural_train_parser.add_argument("--seed", type=int, default=default_settings.brain_seed)
+    neural_train_parser.add_argument("--limit", type=int, default=None)
+    neural_train_parser.add_argument("--epochs", type=int, default=40)
+    neural_train_parser.add_argument("--json", action="store_true")
 
     return parser
 
@@ -676,6 +738,176 @@ def main(argv: Sequence[str] | None = None) -> int:
                     if row.get("reason"):
                         print(f"    reason: {row['reason']}")
                 print(f"feature dimension: {result['feature_dim']}")
+            return 0
+
+        if args.command in {
+            "chat",
+            "chat-accept",
+            "self-status",
+            "reflect",
+            "language-status",
+            "language-train",
+            "workspace-list",
+            "workspace-write",
+        }:
+            sandbox = Sandbox(settings)
+            self_model = SelfModel(settings)
+            service = ChatService(settings, self_model=self_model, lazy=True)
+
+            if args.command == "chat":
+                teach = False if getattr(args, "no_teacher", False) else None
+                learn = not getattr(args, "no_learn", False)
+                if args.message:
+                    result = service.chat(
+                        args.message, learn=learn, teach=teach, seed=args.seed
+                    )
+                    if getattr(args, "json", False):
+                        print(json.dumps(result, ensure_ascii=False, indent=2))
+                    else:
+                        print(result["reply"])
+                        if result.get("teacher_used"):
+                            print("[teacher]", file=sys.stderr)
+                else:
+                    print("Twelve: говори. :accept — принять прошлый ответ, Ctrl-D — выход.")
+                    for line in sys.stdin:
+                        text = line.strip()
+                        if not text:
+                            continue
+                        if text == ":accept":
+                            accepted = service.accept_last()
+                            print(
+                                "Twelve: принял." if accepted.get("ok") else "Twelve: нечего принимать."
+                            )
+                            continue
+                        result = service.chat(text, learn=learn, teach=teach)
+                        print(f"Twelve: {result['reply']}")
+                return 0
+
+            if args.command == "chat-accept":
+                result = service.accept_last()
+                if getattr(args, "json", False):
+                    print(json.dumps(result, ensure_ascii=False, indent=2))
+                else:
+                    print("accepted" if result.get("ok") else result.get("reason", "nothing"))
+                return 0
+
+            if args.command == "self-status":
+                result = self_model.status()
+                if getattr(args, "json", False):
+                    print(json.dumps(result, ensure_ascii=False, indent=2))
+                else:
+                    print(result["identity"])
+                    print(f"turns: {result['turns']}  reflections: {result['reflections']}")
+                    print("goals: " + "; ".join(result["goals"]))
+                    print("boundaries: " + "; ".join(result["boundaries"]))
+                    if result["last_reflection"]:
+                        print("last: " + result["last_reflection"])
+                return 0
+
+            if args.command == "reflect":
+                brain = BrainService(settings, sandbox)
+                result = self_model.reflect(
+                    {
+                        "brain": brain.status(),
+                        "graph": StateStore(settings).summary().get("stats") or {},
+                        "actions": ActionExecutor(settings, sandbox).recent(12),
+                        "language": service.model.status(),
+                        "workspace": sandbox.workspace_files(32),
+                        "quarantine": brain.store.list_quarantine(40),
+                    }
+                )
+                if getattr(args, "json", False):
+                    print(json.dumps(result, ensure_ascii=False, indent=2))
+                else:
+                    print(result["narrative"])
+                return 0
+
+            if args.command == "language-status":
+                result = service.snapshot()
+                if getattr(args, "json", False):
+                    print(json.dumps(result, ensure_ascii=False, indent=2))
+                else:
+                    language = result["language"]
+                    if not language:
+                        print(f"trained=False turns={result['turns']}")
+                    else:
+                        print(
+                            f"chars={language['chars']} params={language['params']} "
+                            f"trained_chars={language['trained_chars']} turns={result['turns']}"
+                        )
+                    print(f"teacher: {result['teacher']}")
+                return 0
+
+            if args.command == "language-train":
+                result = service.train_seed(epochs=args.epochs)
+                if getattr(args, "json", False):
+                    print(json.dumps(result, ensure_ascii=False, indent=2))
+                else:
+                    language = result["language"]
+                    print(
+                        f"pairs={result['pairs']} loss={result['loss']} "
+                        f"chars={language['chars']} trained_chars={language['trained_chars']}"
+                    )
+                return 0
+
+            if args.command == "workspace-list":
+                result = {
+                    "ok": True,
+                    "workspace_root": str(sandbox.workspace_root),
+                    "files": sandbox.workspace_files(64),
+                }
+                if getattr(args, "json", False):
+                    print(json.dumps(result, ensure_ascii=False, indent=2))
+                else:
+                    print(result["workspace_root"])
+                    for row in result["files"]:
+                        print(f"  {row['path']}  {row['size']}b")
+                return 0
+
+            if args.command == "workspace-write":
+                result = sandbox.workspace_write(
+                    args.path, args.content, append=args.append
+                )
+                if getattr(args, "json", False):
+                    print(json.dumps(result, ensure_ascii=False, indent=2))
+                else:
+                    print(f"wrote {result['path']} ({result['bytes']} bytes)")
+                return 0
+
+        if args.command == "neural-status":
+            result = neural_status(settings)
+            if getattr(args, "json", False):
+                print(json.dumps(result, ensure_ascii=False, indent=2))
+            else:
+                print(f"enabled: {result.get('enabled')}  trained: {result.get('trained')}")
+                metrics = result.get("metrics") or {}
+                blind = metrics.get("blind") or {}
+                if blind:
+                    print(
+                        f"blind accuracy: {blind.get('accuracy')}  "
+                        f"samples: {blind.get('samples')}"
+                    )
+                print(f"path: {result.get('path')}")
+            return 0
+
+        if args.command == "neural-train":
+            result = train_applicability(
+                settings,
+                Sandbox(settings),
+                seed=args.seed,
+                limit=args.limit,
+                epochs=args.epochs,
+            )
+            if getattr(args, "json", False):
+                print(json.dumps(result, ensure_ascii=False, indent=2))
+            else:
+                blind = (result.get("metrics") or {}).get("blind") or {}
+                print(
+                    f"enabled: {result['enabled']}  params: {result['params']}  "
+                    f"blind accuracy: {blind.get('accuracy')}  "
+                    f"samples: {blind.get('samples')}"
+                )
+                print(f"path: {result['path']}")
             return 0
 
         if args.command == "brain-audit":

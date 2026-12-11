@@ -13,11 +13,14 @@ from . import __version__
 from .actions import ActionExecutor
 from .agent import AgentWorkflow
 from .ai.engine import ExpertSystem
+from .ai.neural import neural_status, train_applicability
 from .bisect import bisect_brain, bisect_graph
 from .brain.store import BrainStore
 from .builder import GraphBuilder
 from .config import Settings, settings as default_settings
+from .language import ChatService
 from .sandbox import Sandbox
+from .self_model import SelfModel
 from .store import StateStore
 
 
@@ -39,6 +42,9 @@ class TwelveApp:
             self.builder,
         )
         self._scan_lock = threading.Lock()
+        self.self_model = SelfModel(settings)
+        self._chat: ChatService | None = None
+        self._chat_lock = threading.Lock()
 
     def status(self) -> dict[str, Any]:
         return {
@@ -49,6 +55,7 @@ class TwelveApp:
             "actions": self.actions.budget(),
             "ai": self.ai.summary(),
             "brain": self.ai.brain.status() if self.ai.brain is not None else {},
+            "self": self.self_model.status(),
             "settings": {
                 "project_root": str(self.settings.project_root),
                 "allowed_roots": [str(root) for root in self.settings.allowed_roots],
@@ -424,6 +431,149 @@ class TwelveApp:
             rescan=bool(payload.get("rescan", False)),
         )
 
+    # ----------------------------------------------------------- self / chat
+    def _chat_service(self) -> ChatService:
+        if self._chat is None:
+            with self._chat_lock:
+                if self._chat is None:
+                    self._chat = ChatService(
+                        self.settings,
+                        self_model=self.self_model,
+                        lazy=True,
+                    )
+        return self._chat
+
+    def chat(self, payload: dict[str, Any]) -> dict[str, Any]:
+        message = payload.get("message")
+        if not isinstance(message, str) or not message.strip():
+            raise ValueError("message must be a non-empty string")
+        learn = payload.get("learn", True)
+        if not isinstance(learn, bool):
+            raise ValueError("learn must be a boolean")
+        teach = payload.get("teach")
+        if teach is not None and not isinstance(teach, bool):
+            raise ValueError("teach must be a boolean or null")
+        seed = payload.get("seed")
+        seed = None if seed is None else _clamp_int(seed, 0, 10_000_000, 0)
+        result = self._chat_service().chat(
+            message, learn=learn, teach=teach, seed=seed
+        )
+        result["self"] = self.self_model.status()
+        every = int(self.settings.self_reflect_every)
+        turns = int(result["self"].get("turns") or 0)
+        if every > 0 and turns and turns % every == 0:
+            reflection = self.self_model.reflect(self._self_evidence())
+            result["reflection"] = reflection["narrative"]
+            result["self"] = reflection["self"]
+        return result
+
+    def chat_history(self, limit: int = 40) -> dict[str, Any]:
+        service = self._chat_service()
+        return service.history(limit)
+
+    def chat_accept(self) -> dict[str, Any]:
+        result = self._chat_service().accept_last()
+        result["self"] = self.self_model.status()
+        return result
+
+    def language_status(self) -> dict[str, Any]:
+        service = self._chat
+        if service is None:
+            from .language import CharLanguageModel, DialogueStore
+
+            path = Path(self.settings.language_dir) / "model.json"
+            language = None
+            if path.exists():
+                try:
+                    language = CharLanguageModel.load(path).status()
+                except (OSError, ValueError, KeyError, TypeError):
+                    language = None
+            return {
+                "ok": True,
+                "language": language,
+                "turns": DialogueStore(self.settings).turn_count(),
+                "teacher": bool(self.settings.enable_dialogue_teacher),
+                "self": self.self_model.status(),
+            }
+        return {
+            "ok": True,
+            "language": service.model.status(),
+            "turns": service.store.turn_count(),
+            "teacher": bool(self.settings.enable_dialogue_teacher),
+            "self": self.self_model.status(),
+        }
+
+    def self_status(self) -> dict[str, Any]:
+        return self.self_model.status()
+
+    def self_reflect(self) -> dict[str, Any]:
+        return self.self_model.reflect(self._self_evidence())
+
+    def _self_evidence(self) -> dict[str, Any]:
+        brain = self.ai.brain.status() if self.ai.brain is not None else {}
+        topology = brain.get("topology") or {}
+        heads = topology.get("heads") or (brain.get("architecture") or {}).get("heads") or []
+        summary = self.store.summary()
+        stats = summary.get("stats") or {}
+        language = self._chat.model.status() if self._chat is not None else {}
+        workspace = self.sandbox.workspace_files(32)
+        quarantine = (
+            self.ai.brain.store.list_quarantine(40)
+            if self.ai.brain is not None
+            else []
+        )
+        return {
+            "brain": {**brain, "heads": heads},
+            "graph": stats,
+            "actions": self.actions.recent(12),
+            "language": language,
+            "workspace": workspace,
+            "quarantine": quarantine,
+        }
+
+    def workspace_status(self) -> dict[str, Any]:
+        return {
+            "ok": True,
+            "workspace_root": str(self.sandbox.workspace_root),
+            "files": self.sandbox.workspace_files(64),
+        }
+
+    def workspace_write(self, payload: dict[str, Any]) -> dict[str, Any]:
+        path = payload.get("path")
+        if not isinstance(path, str) or not path.strip():
+            raise ValueError("path must be a non-empty string")
+        content = payload.get("content", "")
+        if not isinstance(content, str):
+            raise ValueError("content must be a string")
+        append = payload.get("append", False)
+        if not isinstance(append, bool):
+            raise ValueError("append must be a boolean")
+        result = self.sandbox.workspace_write(path, content, append=append)
+        return {
+            "ok": True,
+            "result": result,
+            "workspace_root": str(self.sandbox.workspace_root),
+            "files": self.sandbox.workspace_files(64),
+        }
+
+    def neural_status(self) -> dict[str, Any]:
+        return neural_status(self.settings)
+
+    def neural_train(self, payload: dict[str, Any]) -> dict[str, Any]:
+        seed = _clamp_int(payload.get("seed"), 1, 10_000_000, self.settings.brain_seed)
+        limit = payload.get("limit")
+        limit = None if limit in (None, 0) else _clamp_int(limit, 16, 1000, 240)
+        epochs = _clamp_int(payload.get("epochs"), 1, 500, 40)
+        result = train_applicability(
+            self.settings,
+            self.sandbox,
+            seed=seed,
+            limit=limit,
+            epochs=epochs,
+        )
+        result["reloaded"] = self.ai.reload_neural()
+        return result
+
 
 class TwelveHTTPServer(ThreadingHTTPServer):
     daemon_threads = True
@@ -516,6 +666,22 @@ class TwelveRequestHandler(BaseHTTPRequestHandler):
             if path == "/api/brain/evolution":
                 self._send_json(self.app.brain_evolution_status())
                 return
+            if path == "/api/chat/history":
+                limit = _query_int(query, "limit", 40) or 40
+                self._send_json(self.app.chat_history(limit))
+                return
+            if path == "/api/language":
+                self._send_json(self.app.language_status())
+                return
+            if path == "/api/self":
+                self._send_json(self.app.self_status())
+                return
+            if path == "/api/workspace":
+                self._send_json(self.app.workspace_status())
+                return
+            if path == "/api/ai/neural":
+                self._send_json(self.app.neural_status())
+                return
             self._send_json({"ok": False, "error": "not found"}, HTTPStatus.NOT_FOUND)
         except FileNotFoundError as exc:
             self._send_json({"ok": False, "error": f"not found: {exc}"}, HTTPStatus.NOT_FOUND)
@@ -578,6 +744,21 @@ class TwelveRequestHandler(BaseHTTPRequestHandler):
                 return
             if path == "/api/brain/evolve-primitives":
                 self._send_json(self.app.brain_evolve_primitives(payload))
+                return
+            if path == "/api/chat":
+                self._send_json(self.app.chat(payload))
+                return
+            if path == "/api/chat/accept":
+                self._send_json(self.app.chat_accept())
+                return
+            if path == "/api/self/reflect":
+                self._send_json(self.app.self_reflect())
+                return
+            if path == "/api/workspace":
+                self._send_json(self.app.workspace_write(payload))
+                return
+            if path == "/api/ai/neural/train":
+                self._send_json(self.app.neural_train(payload))
                 return
             if path == "/api/bisect":
                 self._send_json(self.app.bisect(payload))

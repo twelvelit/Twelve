@@ -62,6 +62,17 @@ python3 -m twelve.cli brain-audit-module --module oracle_cost --llm-model phi3:l
 python3 -m twelve.cli brain-evolution-status
 python3 -m twelve.cli brain-evolve-modules --candidate oracle_exec_surface
 python3 -m twelve.cli brain-evolve-primitives --candidate peek_lines
+python3 -m twelve.cli chat "привет"
+python3 -m twelve.cli chat
+python3 -m twelve.cli chat-accept
+python3 -m twelve.cli self-status
+python3 -m twelve.cli reflect
+python3 -m twelve.cli language-status
+python3 -m twelve.cli language-train --epochs 10
+python3 -m twelve.cli workspace-write notes/hello.txt --content "hello"
+python3 -m twelve.cli workspace-list
+python3 -m twelve.cli neural-train --epochs 40
+python3 -m twelve.cli neural-status
 python3 -m twelve.cli brain-backup --label "checkpoint"
 python3 -m twelve.cli brain-restore golden_base
 ```
@@ -385,6 +396,35 @@ The brain lives in `twelve/brain/` and is versioned `neural-0.4`.
   generated source, never widen the sandbox policy and never mutate the Golden
   Base or the original feature indices.
 
+## Self-learning: dialogue, self-model, workspace
+
+- **Dialogue without a tokenizer** — `twelve/language.py` is a small
+  character-level network (multi-order context hashing → tanh → character
+  softmax). It reads raw characters and predicts the next one, so there is no
+  tokenizer and no external vocabulary. It is intentionally ungrammatical.
+- **Closed loop** — every human message is real teacher text and trains the
+  model online. A teacher (local Ollama) is asked only when the model does not
+  understand; its answer is external teacher data. An unaccepted self-reply is
+  **never** trained on. `chat-accept` marks a reply as human-vetted, and only
+  then does it become a training pair. This is the practical anti-incest guard.
+- **Self-model** — `twelve/self_model.py` stores a bounded identity: values,
+  goals, boundaries, dialogue counters, measured competence and a deterministic
+  reflection narrative built from real evidence (brain metrics, graph stats,
+  recent actions, workspace files). The dialogue model uses it as context.
+  It is not a hidden controller: it cannot execute or widen the sandbox. The
+  server reflects automatically every `TWELVE_SELF_REFLECT_EVERY` turns (5 by
+  default) and on demand via `reflect`/`POST /api/self/reflect`.
+- **Isolated writable workspace** — `.twelve/workspace` is a persistent,
+  isolated writable root. Agent reports are written there, and
+  `workspace-write`/`POST /api/workspace` operate only inside it. Escapes via
+  `..`, absolute paths or symlinks are rejected by realpath checks.
+- **Neural layer** — `twelve/ai/neural.py` trains a tiny applicability scorer
+  on real sandbox outcomes. It is persisted only when the deterministic blind
+  gate passes (both classes, at least 0.65 accuracy), and then appears as
+  `oracle_neural_applicability` and the bounded read-only `neural_recon`
+  expert. The deterministic rules remain in place; the neural signal is added
+  gradually and can be retrained without touching the brain.
+
 ## Benchmark: brain vs local LLM
 
 `tests/benchmark_vs_llm.py` (also `make bench`) asks the trained `oracle_exit`
@@ -443,6 +483,16 @@ world model replaces a general LLM.
 | GET | `/api/brain/evolution` | module/primitive foundry status and candidates |
 | POST | `/api/brain/evolve-modules` | deterministic module promotion (`candidates`, `all`, `llm_model`) |
 | POST | `/api/brain/evolve-primitives` | sandbox-probed primitive promotion (`candidates`, `all`) |
+| POST | `/api/chat` | one dialogue turn (`message`, `learn`, `teach`, `seed`) |
+| GET | `/api/chat/history` | recent dialogue turns (`limit`) |
+| POST | `/api/chat/accept` | accept and learn the last bot reply |
+| GET | `/api/self` | shared self-model |
+| POST | `/api/self/reflect` | deterministic reflection from real evidence |
+| GET | `/api/language` | character dialogue model status |
+| GET | `/api/workspace` | isolated writable workspace listing |
+| POST | `/api/workspace` | write inside the isolated workspace (`path`, `content`, `append`) |
+| GET | `/api/ai/neural` | neural applicability scorer status |
+| POST | `/api/ai/neural/train` | train the neural applicability scorer (`seed`, `limit`, `epochs`) |
 | POST | `/api/bisect` | graph/brain bisection (`mode`, `target` or `metric`/`direction`/`threshold`) |
 | POST | `/api/brain/backup` | create a manual immutable backup (`label`) |
 | POST | `/api/brain/restore` | restore a backup (`backup_id`), including `golden_base` |
@@ -486,8 +536,13 @@ curl -s -X POST http://127.0.0.1:8765/api/brain/evolve \
   protocol and the foundry gates are local and deterministic, and the LLM never
   controls runtime actions.
 - The graph is a snapshot, not yet an incremental delta stream.
+- The dialogue model is deliberately small and ungrammatical; it is a learning
+  loop, not a polished chatbot. It never trains on an unaccepted self-reply.
+- The self-model and reflection are auditable context, not a controller.
+- The writable surface is the isolated workspace plus the sandbox scratch root;
+  everything else remains read-only.
 - The router/executor action space is
-  `read/stat/list/exec-allowlisted/write-scratch/hash/search` plus any promoted,
+  `read/stat/list/exec-allowlisted/write-scratch-and-workspace/hash/search` plus any promoted,
   sandbox-probed read-only primitive.
 - No full OverlayFS root; `bwrap` is the kernel sandbox backend.
 - `/sys` scanning is optional because it can be large.

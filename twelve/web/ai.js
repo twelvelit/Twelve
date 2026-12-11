@@ -5,6 +5,7 @@
   const canvas = $("ai-graph");
   const aiView = $("ai-view");
   const brainView = $("brain-view");
+  const chatView = $("chat-view");
   if (!canvas || !aiView) return;
   const ctx = canvas.getContext("2d");
 
@@ -54,6 +55,7 @@
     loaded: false,
     view: "os",
     brain: null,
+    neural: null,
   };
 
   function esc(value) {
@@ -120,11 +122,12 @@
   function setView(view) {
     const osView = $("os-view");
     if (!osView) return;
-    const target = view === "ai" ? "ai" : view === "brain" ? "brain" : "os";
+    const target = view === "ai" ? "ai" : view === "brain" ? "brain" : view === "chat" ? "chat" : "os";
     state.view = target;
     osView.classList.toggle("is-hidden", target !== "os");
     aiView.classList.toggle("is-hidden", target !== "ai");
     if (brainView) brainView.classList.toggle("is-hidden", target !== "brain");
+    if (chatView) chatView.classList.toggle("is-hidden", target !== "chat");
     for (const tab of document.querySelectorAll(".view-tab")) {
       tab.classList.toggle("active", tab.dataset.view === target);
     }
@@ -138,6 +141,8 @@
       });
     } else if (target === "brain") {
       window.twelveBrain?.activate?.();
+    } else if (target === "chat") {
+      window.twelveChat?.activate?.();
     } else {
       window.twelveBrain?.deactivate?.();
       window.dispatchEvent(new Event("resize"));
@@ -178,10 +183,16 @@
     } catch (_) {
       state.brain = null;
     }
+    try {
+      state.neural = await api("/api/ai/neural");
+    } catch (_) {
+      state.neural = null;
+    }
     setModuleGraph(model.module_graph || { nodes: [], edges: [] });
     renderModelInfo();
     renderExperts();
     renderOracles();
+    renderNeural();
     renderConsilium(model.consilium || {});
     state.hypotheses = Array.isArray(model.hypotheses) ? model.hypotheses : [];
     if (!state.selectedHypothesisId || !state.hypotheses.some((item) => item.id === state.selectedHypothesisId)) {
@@ -352,6 +363,48 @@
       `;
     }).join("");
     bindModuleCards(root);
+  }
+
+  function renderNeural() {
+    const root = $("ai-neural");
+    if (!root) return;
+    const neural = state.neural;
+    if (!neural) {
+      root.innerHTML = '<span class="muted">unavailable</span>';
+      return;
+    }
+    if (!neural.trained) {
+      root.innerHTML = '<span class="muted">not trained · deterministic rules still decide</span>';
+      return;
+    }
+    const blind = neural.metrics?.blind || {};
+    root.innerHTML = `
+      <div class="kv"><span>enabled</span><b>${neural.enabled ? "yes" : "no"}</b></div>
+      <div class="kv"><span>blind acc</span><b>${esc(blind.accuracy ?? "—")}</b></div>
+      <div class="kv"><span>samples</span><b>${esc(blind.samples ?? 0)}</b></div>
+      <div class="kv"><span>hidden</span><b>${esc(neural.hidden ?? "—")}</b></div>
+    `;
+  }
+
+  async function trainNeural() {
+    const button = $("ai-neural-btn");
+    if (button) button.disabled = true;
+    setLog("training neural applicability…");
+    try {
+      const result = await api("/api/ai/neural/train", {
+        method: "POST",
+        body: JSON.stringify({}),
+      });
+      setLog(
+        `neural applicability · ${result.enabled ? "enabled" : "gate rejected"} · blind ${result.metrics?.blind?.accuracy ?? "?"}`,
+        result.enabled ? "good" : "error",
+      );
+      await loadModel();
+    } catch (error) {
+      setLog(`neural training failed: ${error.message}`, "error");
+    } finally {
+      if (button) button.disabled = false;
+    }
   }
 
   function bindModuleCards(root) {
@@ -1009,6 +1062,7 @@
 
     $("ai-analyze-btn")?.addEventListener("click", analyze);
     $("agent-run-btn")?.addEventListener("click", runAgent);
+    $("ai-neural-btn")?.addEventListener("click", trainNeural);
     $("ai-fit-btn")?.addEventListener("click", fitGraph);
     $("ai-use-selected")?.addEventListener("click", () => {
       const node = window.twelve?.getSelectedNode?.();

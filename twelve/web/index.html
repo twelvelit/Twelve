@@ -20,6 +20,7 @@
       <button class="view-tab active" data-view="os">OS Graph</button>
       <button class="view-tab" data-view="ai">AI Model</button>
       <button class="view-tab" data-view="brain">Brain &amp; Evolution</button>
+      <button class="view-tab" data-view="chat">Dialogue</button>
     </nav>
 
     <div class="pills" id="status-pills">
@@ -149,6 +150,14 @@
       <section class="block">
         <h2>Oracles</h2>
         <div id="ai-oracles" class="module-list"></div>
+      </section>
+
+      <section class="block">
+        <div class="block-head">
+          <h2>Neural layer</h2>
+          <button id="ai-neural-btn" class="ghost">Train</button>
+        </div>
+        <div id="ai-neural" class="muted small">—</div>
       </section>
 
       <section class="block">
@@ -354,6 +363,53 @@
     </aside>
   </main>
 
+  <main id="chat-view" class="layout view is-hidden">
+    <aside class="panel left-panel">
+      <section class="block">
+        <h2>Twelve</h2>
+        <div id="chat-self" class="kv-list">
+          <span class="muted">loading…</span>
+        </div>
+      </section>
+
+      <section class="block">
+        <div class="block-head">
+          <h2>Self</h2>
+          <button id="chat-reflect-btn" class="ghost">Reflect</button>
+        </div>
+        <div id="chat-self-narrative" class="muted small">—</div>
+      </section>
+
+      <section class="block">
+        <h2>Language</h2>
+        <div id="chat-language" class="kv-list">
+          <span class="muted">loading…</span>
+        </div>
+      </section>
+
+      <section class="block">
+        <h2>Workspace</h2>
+        <div id="chat-workspace" class="muted small">—</div>
+      </section>
+    </aside>
+
+    <section class="stage chat-stage">
+      <div id="chat-log" class="chat-log">
+        <div class="chat-empty muted">Начни разговор. Twelve учится на твоих словах и не тренируется на своих непринятых ответах.</div>
+      </div>
+      <div class="chat-input-row">
+        <input id="chat-input" type="text" placeholder="Напиши Twelve…" autocomplete="off" spellcheck="false">
+        <button id="chat-send-btn" class="primary">Send</button>
+      </div>
+      <div class="chat-controls">
+        <label class="filter"><input id="chat-learn" type="checkbox" checked> learn</label>
+        <label class="filter"><input id="chat-teacher" type="checkbox" checked> teacher</label>
+        <button id="chat-accept-btn" class="ghost">Accept last</button>
+        <span id="chat-status" class="muted small">idle</span>
+      </div>
+    </section>
+  </main>
+
   <footer class="statusbar">
     <span id="log-line">ready</span>
     <span id="budget-line" class="muted"></span>
@@ -362,5 +418,6 @@
   <script src="/static/app.js"></script>
   <script src="/static/ai.js"></script>
   <script src="/static/brain.js"></script>
+  <script src="/static/chat.js"></script>
 </body>
 </html>

@@ -46,6 +46,11 @@ class Settings:
     log_dir: Path = field(default_factory=lambda: PROJECT_ROOT / ".twelve" / "logs")
     sandbox_work: Path = field(default_factory=lambda: PROJECT_ROOT / ".twelve" / "sandbox" / "work")
     brain_dir: Path = field(default_factory=lambda: PROJECT_ROOT / ".twelve" / "brain")
+    workspace_dir: Path = field(default_factory=lambda: PROJECT_ROOT / ".twelve" / "workspace")
+    chat_dir: Path = field(default_factory=lambda: PROJECT_ROOT / ".twelve" / "chat")
+    self_dir: Path = field(default_factory=lambda: PROJECT_ROOT / ".twelve" / "self")
+    language_dir: Path = field(default_factory=lambda: PROJECT_ROOT / ".twelve" / "language")
+    neural_dir: Path = field(default_factory=lambda: PROJECT_ROOT / ".twelve" / "neural")
     web_dir: Path = field(default_factory=lambda: PROJECT_ROOT / "twelve" / "web")
 
     host: str = os.environ.get("TWELVE_HOST", "127.0.0.1")
@@ -87,6 +92,50 @@ class Settings:
     llm_audit_timeout: float = float(os.environ.get("TWELVE_LLM_AUDIT_TIMEOUT", "90"))
     enable_llm_audit: bool = _env_bool("TWELVE_ENABLE_LLM_AUDIT", True)
 
+    # Self-learning / dialogue layer. The character model has no external
+    # tokenizer: it reads raw characters and predicts the next character.
+    language_enabled: bool = _env_bool("TWELVE_LANGUAGE_ENABLED", True)
+    language_context: int = _env_int("TWELVE_LANGUAGE_CONTEXT", 6)
+    language_hidden: int = _env_int("TWELVE_LANGUAGE_HIDDEN", 32)
+    language_buckets: int = _env_int("TWELVE_LANGUAGE_BUCKETS", 128)
+    language_topic_dim: int = _env_int("TWELVE_LANGUAGE_TOPIC_DIM", 32)
+    language_epochs: int = _env_int("TWELVE_LANGUAGE_EPOCHS", 3)
+    language_warmup_epochs: int = _env_int("TWELVE_LANGUAGE_WARMUP_EPOCHS", 20)
+    language_lr: float = float(os.environ.get("TWELVE_LANGUAGE_LR", "0.04"))
+    language_max_reply: int = _env_int("TWELVE_LANGUAGE_MAX_REPLY", 160)
+    language_confidence: float = float(os.environ.get("TWELVE_LANGUAGE_CONFIDENCE", "0.12"))
+    enable_dialogue_teacher: bool = _env_bool("TWELVE_ENABLE_DIALOGUE_TEACHER", True)
+    chat_retention: int = _env_int("TWELVE_CHAT_RETENTION", 400)
+    self_reflect_every: int = _env_int("TWELVE_SELF_REFLECT_EVERY", 5)
+
+    def __post_init__(self) -> None:
+        """Keep per-run directories under a replaced ``runtime_dir``.
+
+        Tests and tools often do ``replace(settings, runtime_dir=tmp)`` and only
+        override the historical fields. Any new directory that still points at
+        the default ``.twelve`` runtime is moved under the replacement, so a
+        temporary run never reads or writes the real dialogue/self/neural state.
+        """
+        default_runtime = PROJECT_ROOT / ".twelve"
+        if Path(self.runtime_dir) == default_runtime:
+            return
+        mapping = {
+            "snapshot_dir": "snapshots",
+            "delta_dir": "deltas",
+            "log_dir": "logs",
+            "sandbox_work": Path("sandbox") / "work",
+            "brain_dir": "brain",
+            "workspace_dir": "workspace",
+            "chat_dir": "chat",
+            "self_dir": "self",
+            "language_dir": "language",
+            "neural_dir": "neural",
+        }
+        for name, suffix in mapping.items():
+            current = Path(getattr(self, name))
+            if current == default_runtime / suffix:
+                setattr(self, name, Path(self.runtime_dir) / suffix)
+
     def ensure_dirs(self) -> None:
         for path in (
             self.runtime_dir,
@@ -95,6 +144,11 @@ class Settings:
             self.log_dir,
             self.sandbox_work,
             self.brain_dir,
+            self.workspace_dir,
+            self.chat_dir,
+            self.self_dir,
+            self.language_dir,
+            self.neural_dir,
         ):
             path.mkdir(parents=True, exist_ok=True)
 

@@ -179,7 +179,8 @@ class AgentWorkflow:
                 "## Boundary",
                 "",
                 "All steps ran through the normal policy sandbox and action budget. "
-                "This report is written inside the writable scratch root.",
+                "This report is written inside the isolated writable workspace; "
+                "the rest of the host remains read-only.",
                 "",
             ]
         )
@@ -187,7 +188,7 @@ class AgentWorkflow:
 
     def _write_report(self, report: str) -> Path | None:
         try:
-            reports = Path(self.settings.sandbox_work) / "reports"
+            reports = Path(self.settings.workspace_dir) / "reports"
             reports.mkdir(parents=True, exist_ok=True)
             stamp = time.strftime("%Y%m%dT%H%M%S", time.gmtime())
             path = reports / f"agent-{stamp}-{int(time.time() % 1000):03d}.md"

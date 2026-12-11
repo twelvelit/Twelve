@@ -64,6 +64,7 @@ class SandboxStatus:
     network: bool
     allowed_roots: tuple[str, ...]
     writable_root: str
+    workspace_root: str
     max_read_bytes: int
     max_write_bytes: int
     exec_enabled: bool
@@ -77,6 +78,7 @@ class SandboxStatus:
             "network": self.network,
             "allowed_roots": list(self.allowed_roots),
             "writable_root": self.writable_root,
+            "workspace_root": self.workspace_root,
             "max_read_bytes": self.max_read_bytes,
             "max_write_bytes": self.max_write_bytes,
             "exec_enabled": self.exec_enabled,
@@ -102,6 +104,9 @@ class Sandbox:
             Path(root).expanduser().resolve() for root in settings.allowed_roots
         )
         self._writable_root = settings.sandbox_work.expanduser().resolve()
+        self._workspace_root = settings.workspace_dir.expanduser().resolve()
+        self._write_roots = (self._writable_root, self._workspace_root)
+        self._workspace_root.mkdir(parents=True, exist_ok=True)
         settings.ensure_dirs()
         from .primitives import load_primitives
 
@@ -118,6 +123,7 @@ class Sandbox:
             network=False,
             allowed_roots=tuple(str(root) for root in self._allowed_roots),
             writable_root=str(self._writable_root),
+            workspace_root=str(self._workspace_root),
             max_read_bytes=self.settings.max_read_bytes,
             max_write_bytes=self.settings.max_write_bytes,
             exec_enabled=bool(self.settings.enable_exec and self.bwrap),
@@ -152,12 +158,67 @@ class Sandbox:
             raise SandboxError(f"outside allowed roots: {text}")
 
     def _check_write(self, path: Path) -> None:
-        if not self._is_under(path, self._writable_root):
-            raise SandboxError(f"writes are only allowed under {self._writable_root}")
+        if not any(self._is_under(path, root) for root in self._write_roots):
+            roots = ", ".join(str(root) for root in self._write_roots)
+            raise SandboxError(f"writes are only allowed under {roots}")
         text = str(path)
         for pattern in DENIED_READ_PATTERNS:
             if fnmatch.fnmatch(text, pattern):
                 raise SandboxError(f"denied by policy: {text}")
+
+    @property
+    def workspace_root(self) -> Path:
+        return self._workspace_root
+
+    def workspace_path(self, path: str | os.PathLike[str] = "") -> Path:
+        """Resolve a path inside the isolated, persistent workspace."""
+        raw = Path(path).expanduser()
+        if raw.is_absolute():
+            real = Path(os.path.realpath(str(raw)))
+        else:
+            real = Path(os.path.realpath(str(self._workspace_root / raw)))
+        self._check_write(real)
+        if not self._is_under(real, self._workspace_root):
+            raise SandboxError(f"outside workspace: {real}")
+        return real
+
+    def workspace_write(
+        self,
+        path: str,
+        content: str = "",
+        *,
+        append: bool = False,
+    ) -> dict[str, Any]:
+        target = self.workspace_path(path)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        # Re-resolve after mkdir so a symlinked parent cannot escape later.
+        target = self.workspace_path(target)
+        return self.write_text(str(target), {"content": content, "append": append})
+
+    def workspace_list(self, path: str = "") -> dict[str, Any]:
+        return self.list_dir(str(self.workspace_path(path)))
+
+    def workspace_files(self, limit: int = 64) -> list[dict[str, Any]]:
+        rows: list[dict[str, Any]] = []
+        if not self._workspace_root.exists():
+            return rows
+        for current, dirnames, filenames in os.walk(self._workspace_root):
+            dirnames[:] = sorted(name for name in dirnames if not name.startswith("."))[:16]
+            for name in sorted(filenames)[:limit]:
+                path = Path(current) / name
+                try:
+                    info = path.lstat()
+                except OSError:
+                    continue
+                rows.append(
+                    {
+                        "path": str(path.relative_to(self._workspace_root)),
+                        "size": info.st_size,
+                    }
+                )
+                if len(rows) >= limit:
+                    return rows
+        return rows
 
     def resolve_read(self, path: str | os.PathLike[str]) -> Path:
         real = self._real(path)
@@ -609,6 +670,9 @@ class Sandbox:
             "--bind",
             str(work),
             "/work",
+            "--bind",
+            str(self._workspace_root),
+            "/agent",
             "--ro-bind",
             str(self.settings.project_root),
             "/project",

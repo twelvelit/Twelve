@@ -36,6 +36,14 @@ class ExpertSystem:
         self.sandbox = sandbox
         self.experts: list[Expert] = default_experts()
         self.oracles: list[Oracle] = default_oracles()
+        from .neural import load_neural_expert, load_neural_oracle
+
+        self.neural_oracle = load_neural_oracle(settings)
+        self.neural_expert = load_neural_expert(settings)
+        if self.neural_oracle is not None:
+            self.oracles.append(self.neural_oracle)
+        if self.neural_expert is not None:
+            self.experts.append(self.neural_expert)
         self.consilium = Consilium(self.oracles)
         self.store = AIStore(settings)
         self.brain = BrainService(settings, sandbox) if sandbox is not None else None
@@ -70,9 +78,24 @@ class ExpertSystem:
         if not force and signature == self._registry_signature:
             return
         self._registry_signature = signature
-        self.experts = default_experts(module_ids)
-        self.oracles = default_oracles(module_ids)
+        experts = default_experts(module_ids)
+        if getattr(self, "neural_expert", None) is not None:
+            experts.append(self.neural_expert)
+        self.experts = experts
+        oracles = default_oracles(module_ids)
+        if getattr(self, "neural_oracle", None) is not None:
+            oracles.append(self.neural_oracle)
+        self.oracles = oracles
         self.consilium = Consilium(self.oracles)
+
+    def reload_neural(self) -> bool:
+        """Reload the neural applicability oracle/expert after offline training."""
+        from .neural import load_neural_expert, load_neural_oracle
+
+        self.neural_oracle = load_neural_oracle(self.settings)
+        self.neural_expert = load_neural_expert(self.settings)
+        self._refresh_registry(force=True)
+        return self.neural_oracle is not None
 
     def experts_metadata(self) -> list[dict[str, Any]]:
         self._refresh_registry()

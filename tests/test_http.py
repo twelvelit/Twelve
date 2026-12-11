@@ -31,11 +31,25 @@ class HttpTests(unittest.TestCase):
             log_dir=self.root / ".twelve" / "logs",
             sandbox_work=self.root / ".twelve" / "sandbox" / "work",
             brain_dir=self.root / ".twelve" / "brain",
+            workspace_dir=self.root / ".twelve" / "workspace",
+            chat_dir=self.root / ".twelve" / "chat",
+            self_dir=self.root / ".twelve" / "self",
+            language_dir=self.root / ".twelve" / "language",
+            neural_dir=self.root / ".twelve" / "neural",
             allowed_roots=(self.root,),
             fs_roots=(self.root,),
             host="127.0.0.1",
             port=0,
             enable_llm_audit=False,
+            enable_dialogue_teacher=False,
+            language_warmup_epochs=1,
+            language_hidden=8,
+            language_buckets=16,
+            language_topic_dim=8,
+            language_lr=0.06,
+            language_confidence=0.05,
+            language_max_reply=60,
+            self_reflect_every=1,
         )
         self.settings.ensure_dirs()
         (self.root / "hello.txt").write_text("hello", encoding="utf-8")
@@ -444,6 +458,68 @@ class HttpTests(unittest.TestCase):
             )
         self.assertEqual(caught.exception.code, 400)
         caught.exception.close()
+
+    def test_chat_self_and_workspace_endpoints(self) -> None:
+        status, payload = self._post(
+            "/api/chat",
+            {"message": "привет", "learn": True, "teach": False, "seed": 1},
+        )
+        self.assertEqual(status, 200)
+        self.assertTrue(payload["ok"])
+        self.assertTrue(payload["reply"].strip())
+        self.assertTrue(payload["trained"])
+        self.assertTrue(payload["self"]["ok"])
+        self.assertGreaterEqual(payload["self"]["reflections"], 1)
+        self.assertIn("reflection", payload)
+
+        status, body, _ = self._get("/api/chat/history?limit=10")
+        self.assertEqual(status, 200)
+        history = json.loads(body.decode("utf-8"))
+        self.assertGreaterEqual(len(history["entries"]), 1)
+
+        status, payload = self._post("/api/self/reflect", {})
+        self.assertEqual(status, 200)
+        self.assertIn("Я — Twelve", payload["narrative"])
+
+        status, body, _ = self._get("/api/self")
+        self.assertEqual(status, 200)
+        self_model = json.loads(body.decode("utf-8"))
+        self.assertGreaterEqual(self_model["reflections"], 1)
+
+        status, payload = self._post(
+            "/api/workspace",
+            {"path": "notes/hello.txt", "content": "hello\n"},
+        )
+        self.assertEqual(status, 200)
+        self.assertTrue(payload["ok"])
+        self.assertTrue(
+            (self.settings.workspace_dir / "notes" / "hello.txt").exists()
+        )
+
+        status, body, _ = self._get("/api/workspace")
+        self.assertEqual(status, 200)
+        workspace = json.loads(body.decode("utf-8"))
+        self.assertIn(
+            "notes/hello.txt", {row["path"] for row in workspace["files"]}
+        )
+
+        with self.assertRaises(urllib.error.HTTPError) as caught:
+            self._post("/api/chat", {"message": "   "})
+        self.assertEqual(caught.exception.code, 400)
+        caught.exception.close()
+
+        status, body, _ = self._get("/api/ai/neural")
+        self.assertEqual(status, 200)
+        neural = json.loads(body.decode("utf-8"))
+        self.assertTrue(neural["ok"])
+
+        status, payload = self._post(
+            "/api/ai/neural/train",
+            {"seed": 5, "limit": 60, "epochs": 20},
+        )
+        self.assertEqual(status, 200)
+        self.assertTrue(payload["ok"])
+        self.assertGreater(payload["blind_samples"], 0)
 
 
 if __name__ == "__main__":
