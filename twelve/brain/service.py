@@ -21,6 +21,8 @@ from ..architecture import (
 from ..bisect import bisect_brain
 from ..config import Settings
 from ..sandbox import Sandbox
+from .. import evolution as module_foundry
+from .. import primitives as primitive_foundry
 from . import llm_audit
 from .dataset import Dataset, build_datasets
 from .features import FEATURE_GROUPS, FEATURE_NAMES, default_probe, extract_features
@@ -43,7 +45,7 @@ class BrainService:
         self.store = BrainStore(settings)
         self._lock = threading.RLock()
         self._dataset_cache: dict[
-            tuple[int, int | None, tuple[int, int]],
+            tuple[Any, ...],
             tuple[Dataset, Dataset, Dataset],
         ] = {}
 
@@ -230,7 +232,13 @@ class BrainService:
             return (0, 0)
 
     def _datasets(self, seed: int, limit: int | None) -> tuple[Dataset, Dataset, Dataset]:
-        key = (seed, limit, self._real_signature() + self._delta_signature())
+        key = (
+            seed,
+            limit,
+            self._real_signature() + self._delta_signature(),
+            len(FEATURE_NAMES),
+            tuple((spec.id, spec.version, spec.status) for spec in MODULE_SPECS),
+        )
         with self._lock:
             cached = self._dataset_cache.get(key)
         if cached is None:
@@ -542,7 +550,7 @@ class BrainService:
                         understanding = str(audit.get("understanding") or "")
                         self.store.log_event(
                             "llm_audit",
-                            f"LLM audit {spec.id}: "
+                            f"LLM audit {spec.id} (advisory): "
                             + ("useful" if audit.get("useful") else "not useful")
                             + (
                                 f" · {understanding[:110]}"
@@ -551,8 +559,9 @@ class BrainService:
                             ),
                             audit,
                         )
-                        if not audit.get("useful"):
-                            continue
+                        # Advisory only: the semantic verdict is recorded, but
+                        # the deterministic efficiency/parameter gates above
+                        # decide whether the candidate is accepted.
                     chosen = item
                     break
 
@@ -738,7 +747,7 @@ class BrainService:
             ],
             "invariants": [
                 "a module adds one static expert/oracle and one neural head",
-                "modules never generate code or primitives at runtime",
+                "evolved modules are declarative, audited and never executed as generated code",
                 "neural output never overrides the sandbox policy",
                 "base feature indices 0..51 are immutable",
                 "LLM audit is advisory; deterministic gates decide acceptance",
@@ -965,6 +974,246 @@ class BrainService:
                 "audit": audit,
                 "architecture": architecture_info(current_brain.head_ids),
                 "current_id": current_payload.get("id"),
+            }
+
+    # -------------------------------------------------------------- foundry
+    def evolution_status(self) -> dict[str, Any]:
+        """Read-only view of the module and primitive foundries."""
+        current = self.store.current()
+        brain = Brain.from_dict(current)
+        return {
+            "ok": True,
+            "architecture": architecture_info(brain.head_ids),
+            "modules": module_foundry.status(self.settings),
+            "primitives": primitive_foundry.primitive_foundry_status(self.settings),
+            "current_id": current.get("id"),
+        }
+
+    def propose_module(self, candidate_id: str) -> dict[str, Any]:
+        spec = module_foundry.propose(candidate_id)
+        validation = module_foundry.validate_module(spec)
+        result: dict[str, Any] = {
+            "ok": validation["ok"],
+            "module": spec.to_dict(),
+            "validation": validation,
+            "source": module_foundry.materialize_source(spec),
+        }
+        if validation["ok"]:
+            result["probe"] = module_foundry.probe(spec)
+        return result
+
+    def evolve_modules(
+        self,
+        *,
+        candidates: list[str] | None = None,
+        promote_all: bool = False,
+        model: str | None = None,
+        client: Any | None = None,
+        seed: int = 12012,
+        limit: int | None = None,
+    ) -> dict[str, Any]:
+        """Run the deterministic module foundry and promote valid modules.
+
+        The semantic LLM audit is recorded as advisory evidence only. Promotion
+        requires the deterministic gates (id shape, base collision, template,
+        bounded params, label rule, auditable source) and a static probe.
+        Promoting a module registers its static expert/oracle and makes its
+        neural head available to the next architecture evolution; it does not
+        train or mutate the current brain.
+        """
+        ids = list(candidates or [])
+        if promote_all:
+            ids = [row["id"] for row in module_foundry.candidates()]
+        if not ids:
+            raise ValueError("no module candidates selected")
+        model_name = model or self.settings.ollama_model
+        if client is None and self.settings.enable_llm_audit:
+            client = llm_audit.OllamaClient(
+                self.settings.ollama_url, timeout=self.settings.llm_audit_timeout
+            )
+        with self._lock:
+            current_payload = self.store.current()
+            current_brain = Brain.from_dict(current_payload)
+            # The semantic audit is advisory. When no LLM client is configured
+            # the deterministic gates alone decide, so the real dataset is not
+            # built just to fill an audit record that is marked unavailable.
+            samples: list[Any] = []
+            audit_sets: tuple[Dataset, Dataset, Dataset] | None = None
+            if client is not None:
+                train_set, val_set, blind_set = self._datasets(seed, limit)
+                samples = list(train_set.samples) + list(val_set.samples)
+                audit_sets = (train_set, val_set, blind_set)
+            results: list[dict[str, Any]] = []
+            for candidate_id in ids:
+                spec = module_foundry.propose(candidate_id)
+                validation = module_foundry.validate_module(spec)
+                entry: dict[str, Any] = {
+                    "candidate": candidate_id,
+                    "module": spec.to_dict(),
+                    "validation": validation,
+                    "promoted": False,
+                    "audit": None,
+                }
+                if not validation["ok"]:
+                    entry["reason"] = "deterministic validation failed"
+                    results.append(entry)
+                    continue
+                item = {
+                    "name": f"add_head:{spec.id}",
+                    "module": spec.id,
+                    "efficiency": None,
+                    "val_accuracy": None,
+                    "blind_accuracy": None,
+                    "params": current_brain.parameter_count(),
+                    "hidden": current_brain.hidden,
+                    "mutations": [{"type": "add_head", "module": spec.id}],
+                }
+                audit = llm_audit.audit_module(
+                    spec,
+                    samples,
+                    model=model_name,
+                    client=client,
+                    extra_evidence=(
+                        self._audit_context(
+                            current_brain, item, *audit_sets
+                        )
+                        if audit_sets is not None
+                        else None
+                    ),
+                    known_heads=current_brain.head_ids,
+                    known_modules=[row.id for row in MODULE_SPECS],
+                )
+                entry["audit"] = audit
+                promoted = module_foundry.promote(
+                    self.settings,
+                    spec,
+                    audit=audit,
+                    provenance={
+                        "source": "deterministic module foundry",
+                        "candidate": candidate_id,
+                        "current_id": current_payload.get("id"),
+                    },
+                )
+                entry.update(
+                    {
+                        "promoted": True,
+                        "validation": promoted["validation"],
+                        "probe": promoted["probe"],
+                        "record": promoted["record"],
+                    }
+                )
+                results.append(entry)
+                self.store.log_event(
+                    "module_promote",
+                    f"evolved module {spec.id} · "
+                    + ("audit useful" if audit.get("useful") else "audit advisory"),
+                    {
+                        "module": spec.id,
+                        "candidate": candidate_id,
+                        "validation": promoted["validation"],
+                        "probe": promoted["probe"],
+                        "audit": audit,
+                    },
+                )
+            promoted_ids = [row["module"]["id"] for row in results if row["promoted"]]
+            return {
+                "ok": True,
+                "candidates": ids,
+                "promoted": promoted_ids,
+                "results": results,
+                "architecture": architecture_info(current_brain.head_ids),
+                "registered": [spec.to_dict() for spec in module_foundry.evolved_module_specs()],
+                "current_id": current_payload.get("id"),
+            }
+
+    def propose_primitive(self, candidate_id: str) -> dict[str, Any]:
+        spec = primitive_foundry.propose_primitive(candidate_id)
+        validation = primitive_foundry.validate_primitive_report(spec)
+        result: dict[str, Any] = {
+            "ok": validation["ok"],
+            "primitive": spec.to_dict(),
+            "validation": validation,
+            "source": primitive_foundry.materialize_source(spec),
+        }
+        if validation["ok"]:
+            try:
+                result["probe"] = primitive_foundry.probe_primitive(self.sandbox, spec)
+            except Exception as exc:  # probe is diagnostic, not promotion
+                result["probe"] = {"ok": False, "reason": f"{type(exc).__name__}: {exc}"}
+        return result
+
+    def evolve_primitives(
+        self,
+        *,
+        candidates: list[str] | None = None,
+        promote_all: bool = False,
+    ) -> dict[str, Any]:
+        """Validate, sandbox-probe and promote deterministic read-only primitives.
+
+        Promotion appends one ``action:<name>`` feature to the versioned stem.
+        Existing feature indices never move and the neural brain is not trained
+        or mutated here; the next training/evolution extends the stem.
+        """
+        ids = list(candidates or [])
+        if promote_all:
+            ids = [row["action"] for row in primitive_foundry.primitive_candidates()]
+        if not ids:
+            raise ValueError("no primitive candidates selected")
+        with self._lock:
+            results: list[dict[str, Any]] = []
+            for candidate_id in ids:
+                spec = primitive_foundry.propose_primitive(candidate_id)
+                validation = primitive_foundry.validate_primitive_report(spec)
+                entry: dict[str, Any] = {
+                    "candidate": candidate_id,
+                    "primitive": spec.to_dict(),
+                    "validation": validation,
+                    "promoted": False,
+                }
+                if not validation["ok"]:
+                    entry["reason"] = "deterministic validation failed"
+                    results.append(entry)
+                    continue
+                try:
+                    promoted = primitive_foundry.promote_primitive(
+                        self.settings,
+                        spec,
+                        sandbox=self.sandbox,
+                        audit={"deterministic": validation},
+                        provenance={"source": "deterministic primitive foundry"},
+                    )
+                except ValueError as exc:
+                    entry["reason"] = str(exc)
+                    results.append(entry)
+                    continue
+                entry.update(
+                    {
+                        "promoted": True,
+                        "probe": promoted["probe"],
+                        "record": promoted["record"],
+                    }
+                )
+                results.append(entry)
+                self.store.log_event(
+                    "primitive_promote",
+                    f"evolved primitive {spec.action} · sandbox probe passed",
+                    {
+                        "primitive": spec.action,
+                        "template": spec.template,
+                        "probe": promoted["probe"],
+                    },
+                )
+            promoted_ids = [
+                row["primitive"]["action"] for row in results if row["promoted"]
+            ]
+            return {
+                "ok": True,
+                "candidates": ids,
+                "promoted": promoted_ids,
+                "results": results,
+                "available_actions": primitive_foundry.available_actions(),
+                "feature_dim": len(FEATURE_NAMES),
+                "registered": primitive_foundry.evolved_primitives(),
             }
 
     # ------------------------------------------------------------------ backups

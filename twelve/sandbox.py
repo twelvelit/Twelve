@@ -103,6 +103,12 @@ class Sandbox:
         )
         self._writable_root = settings.sandbox_work.expanduser().resolve()
         settings.ensure_dirs()
+        from .primitives import load_primitives
+
+        load_primitives(settings)
+        from .evolution import load_modules
+
+        load_modules(settings)
 
     def status(self) -> SandboxStatus:
         return SandboxStatus(
@@ -228,6 +234,11 @@ class Sandbox:
                 return False, "search requires a non-empty pattern"
             if len(pattern) > 256:
                 return False, "search pattern is too long (limit 256)"
+        from .primitives import REGISTRY as primitive_registry
+
+        evolved = primitive_registry.policy_check(self, action, target, modifier)
+        if evolved is not None:
+            return evolved
         if action not in {"read", "stat", "list", "hash", "search"}:
             return False, f"unknown action: {action}"
         for pattern in DENIED_READ_PATTERNS:
@@ -505,7 +516,9 @@ class Sandbox:
         elif action == "search":
             result = self.search_text(target, modifier)
         else:
-            raise SandboxError(f"unknown action: {action}")
+            from .primitives import REGISTRY as primitive_registry
+
+            result = primitive_registry.execute(self, action, target, modifier)
         result["action"] = action
         result["elapsed_ms"] = round((time.perf_counter() - started) * 1000, 3)
         return result

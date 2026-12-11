@@ -577,6 +577,19 @@ input:focus, select:focus { border-color: #2f6f62; box-shadow: 0 0 0 2px rgba(11
 .golden-card .scorebar .fill { background: linear-gradient(90deg, #92610a, #fbbf24); }
 .golden-card .small-btn { margin-top: 7px; }
 
+.foundry-list { display: flex; flex-direction: column; gap: 4px; max-height: 180px; overflow: auto; }
+.foundry-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 6px;
+  border: 1px solid var(--border-soft);
+  border-radius: 6px;
+  background: #0a1219;
+}
+.foundry-row.registered { border-color: rgba(34, 211, 238, .35); }
+.foundry-id { font-family: ui-monospace, monospace; font-size: 10px; }
+
 .feature-groups { display: flex; flex-direction: column; gap: 5px; }
 .feature-group {
   border: 1px solid var(--border-soft);

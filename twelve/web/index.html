@@ -320,6 +320,25 @@
       </section>
 
       <section class="block">
+        <div class="block-head">
+          <h2>Foundry</h2>
+          <span id="brain-foundry-count" class="muted small"></span>
+        </div>
+        <div class="brain-controls">
+          <label>module <select id="brain-foundry-module"></select></label>
+        </div>
+        <div class="brain-controls">
+          <label>primitive <select id="brain-foundry-primitive"></select></label>
+        </div>
+        <div class="analysis-buttons">
+          <button id="brain-foundry-module-btn" class="ghost">Promote module</button>
+          <button id="brain-foundry-primitive-btn" class="ghost">Promote primitive</button>
+          <button id="brain-foundry-all-btn" class="ghost">Promote all</button>
+        </div>
+        <div id="brain-foundry" class="foundry-list small muted">loading…</div>
+      </section>
+
+      <section class="block">
         <h2>Selected internals</h2>
         <div id="brain-details" class="node-details">
           <span class="muted">Click a neuron, head or feature group.</span>

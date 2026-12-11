@@ -7,6 +7,7 @@ from typing import Any
 from ..model import Node
 from ..sandbox import ALLOWED_EXEC_COMMANDS, DENIED_READ_PATTERNS, SandboxError
 from .base import AnalysisContext, Hypothesis, Oracle, OraclePrediction
+from .evolved import evolved_oracles
 
 
 class ApplicabilityOracle(Oracle):
@@ -348,6 +349,7 @@ def default_oracles(module_ids: set[str] | None = None) -> list[Oracle]:
         oracles.append(CostOracle())
     if "oracle_delta_activity" in module_ids:
         oracles.append(DeltaActivityOracle())
+    oracles.extend(evolved_oracles(module_ids))
     return oracles
 
 

@@ -15,7 +15,7 @@ BASE_FEATURE_DIM = 52
 BASE_ACTION_NAMES = ("read", "stat", "list", "exec", "write")
 EXTRA_ACTION_NAMES = ("hash", "search")
 OBSERVE_ACTION = "observe"
-ACTION_NAMES = BASE_ACTION_NAMES + EXTRA_ACTION_NAMES + (OBSERVE_ACTION,)
+ACTION_NAMES = list(BASE_ACTION_NAMES + EXTRA_ACTION_NAMES + (OBSERVE_ACTION,))
 TARGET_KINDS = ("file", "dir", "process", "socket", "mount", "user", "unknown")
 GOALS = ("recon", "privilege", "network", "defense")
 
@@ -23,7 +23,7 @@ GOALS = ("recon", "privilege", "network", "defense")
 # and weights, but it must never silently reinterpret a feature index. New
 # primitives are appended after the original 52 features, so Golden Base and
 # every old backup keep exactly the same meaning for indices 0..51.
-FEATURE_NAMES: tuple[str, ...] = (
+FEATURE_NAMES: list[str] = [
     *(f"action:{name}" for name in BASE_ACTION_NAMES),  # 0..4
     *(f"kind:{kind}" for kind in TARGET_KINDS),  # 5..11
     "path:project",  # 12
@@ -111,9 +111,9 @@ FEATURE_NAMES: tuple[str, ...] = (
     "delta:hist_prev_changed",  # 91
     "delta:hist_recurrence",  # 92
     "delta:hist_kind_overlap",  # 93
-)
+]
 
-FEATURE_GROUPS: tuple[dict[str, Any], ...] = (
+FEATURE_GROUPS: list[dict[str, Any]] = [
     {
         "id": "action",
         "label": "Action",
@@ -178,7 +178,55 @@ FEATURE_GROUPS: tuple[dict[str, Any], ...] = (
             "the surrounding version-chain history."
         ),
     },
+]
+
+_BASE_ACTION_FEATURE_COUNT = len(FEATURE_NAMES)
+_PRIMITIVE_GROUP = next(
+    group for group in FEATURE_GROUPS if group["id"] == "primitive"
 )
+_BASE_PRIMITIVE_INDICES = tuple(_PRIMITIVE_GROUP["indices"])
+_DYNAMIC_ACTIONS: list[str] = []
+
+
+def register_action(action: str) -> bool:
+    """Append one evolved primitive to the versioned feature stem.
+
+    Existing indices never move: the new ``action:<name>`` slot is appended at
+    the end and added to the ``primitive`` feature group. Old backups therefore
+    keep their byte-for-byte meaning until ``Brain.extend_features`` is called.
+    """
+    action = (action or "").strip().lower()
+    if not action or action in ACTION_NAMES:
+        return False
+    feature = f"action:{action}"
+    if feature in FEATURE_NAMES:
+        return False
+    ACTION_NAMES.append(action)
+    FEATURE_NAMES.append(feature)
+    _DYNAMIC_ACTIONS.append(action)
+    _PRIMITIVE_GROUP["indices"] = tuple(_PRIMITIVE_GROUP["indices"]) + (
+        len(FEATURE_NAMES) - 1,
+    )
+    return True
+
+
+def reset_dynamic_actions() -> None:
+    for action in list(_DYNAMIC_ACTIONS):
+        feature = f"action:{action}"
+        if feature in FEATURE_NAMES:
+            FEATURE_NAMES.remove(feature)
+        if action in ACTION_NAMES:
+            ACTION_NAMES.remove(action)
+    _DYNAMIC_ACTIONS.clear()
+    _PRIMITIVE_GROUP["indices"] = _BASE_PRIMITIVE_INDICES
+
+
+def feature_dim() -> int:
+    return len(FEATURE_NAMES)
+
+
+def primitive_feature_indices() -> tuple[int, ...]:
+    return tuple(_PRIMITIVE_GROUP["indices"])
 
 
 def extract_features(

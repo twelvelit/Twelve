@@ -354,6 +354,42 @@ class TwelveApp:
             limit=limit,
         )
 
+    def brain_evolution_status(self) -> dict[str, Any]:
+        return self._brain().evolution_status()
+
+    def brain_evolve_modules(self, payload: dict[str, Any]) -> dict[str, Any]:
+        candidates = payload.get("candidates")
+        if candidates is not None and not (
+            isinstance(candidates, list)
+            and all(isinstance(item, str) and item for item in candidates)
+        ):
+            raise ValueError("candidates must be a list of module ids")
+        llm_model = payload.get("llm_model")
+        if llm_model is not None and not isinstance(llm_model, str):
+            raise ValueError("llm_model must be a string")
+        seed = _clamp_int(payload.get("seed"), 1, 10_000_000, self.settings.brain_seed)
+        limit = payload.get("limit")
+        limit = None if limit in (None, 0) else _clamp_int(limit, 4, 500, 160)
+        return self._brain().evolve_modules(
+            candidates=candidates,
+            promote_all=bool(payload.get("all", False)),
+            model=llm_model or None,
+            seed=seed,
+            limit=limit,
+        )
+
+    def brain_evolve_primitives(self, payload: dict[str, Any]) -> dict[str, Any]:
+        candidates = payload.get("candidates")
+        if candidates is not None and not (
+            isinstance(candidates, list)
+            and all(isinstance(item, str) and item for item in candidates)
+        ):
+            raise ValueError("candidates must be a list of primitive actions")
+        return self._brain().evolve_primitives(
+            candidates=candidates,
+            promote_all=bool(payload.get("all", False)),
+        )
+
     def ai_analyze(self, payload: dict[str, Any]) -> dict[str, Any]:
         focus = payload.get("focus_node_id")
         if focus is not None and not isinstance(focus, str):
@@ -477,6 +513,9 @@ class TwelveRequestHandler(BaseHTTPRequestHandler):
             if path == "/api/brain/immune":
                 self._send_json(self.app.brain_immune_status())
                 return
+            if path == "/api/brain/evolution":
+                self._send_json(self.app.brain_evolution_status())
+                return
             self._send_json({"ok": False, "error": "not found"}, HTTPStatus.NOT_FOUND)
         except FileNotFoundError as exc:
             self._send_json({"ok": False, "error": f"not found: {exc}"}, HTTPStatus.NOT_FOUND)
@@ -533,6 +572,12 @@ class TwelveRequestHandler(BaseHTTPRequestHandler):
                 return
             if path == "/api/brain/immune":
                 self._send_json(self.app.brain_immune(payload))
+                return
+            if path == "/api/brain/evolve-modules":
+                self._send_json(self.app.brain_evolve_modules(payload))
+                return
+            if path == "/api/brain/evolve-primitives":
+                self._send_json(self.app.brain_evolve_primitives(payload))
                 return
             if path == "/api/bisect":
                 self._send_json(self.app.bisect(payload))

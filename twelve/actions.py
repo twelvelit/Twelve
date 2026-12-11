@@ -137,4 +137,6 @@ def _summarize(result: dict[str, Any]) -> dict[str, Any]:
             "files_scanned": result.get("files_scanned"),
             "truncated": result.get("truncated"),
         }
-    return {}
+    from .primitives import summary as primitive_summary
+
+    return primitive_summary(action, result)

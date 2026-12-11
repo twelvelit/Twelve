@@ -5,6 +5,7 @@ from typing import Any
 
 from ..model import Node
 from .base import AnalysisContext, Expert, Hypothesis
+from .evolved import evolved_experts
 
 
 SUSPICIOUS_TOKENS: tuple[str, ...] = (
@@ -802,6 +803,7 @@ def default_experts(module_ids: set[str] | None = None) -> list[Expert]:
     module_ids = module_ids or set()
     if "expert_hardening_recon" in module_ids:
         experts.append(HardeningExpert())
+    experts.extend(evolved_experts(module_ids))
     return experts
 
 

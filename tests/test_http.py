@@ -5,12 +5,15 @@ import shutil
 import tempfile
 import threading
 import unittest
+import urllib.error
 import urllib.request
 from dataclasses import replace
 from pathlib import Path
 
 from twelve.config import Settings
 from twelve.server import make_server
+from twelve import primitives
+from twelve.architecture import reset_registry
 
 
 class HttpTests(unittest.TestCase):
@@ -36,6 +39,8 @@ class HttpTests(unittest.TestCase):
         )
         self.settings.ensure_dirs()
         (self.root / "hello.txt").write_text("hello", encoding="utf-8")
+        self.addCleanup(primitives.reset_dynamic)
+        self.addCleanup(reset_registry)
         self.server, self.app = make_server(self.settings)
         self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
         self.thread.start()
@@ -387,6 +392,58 @@ class HttpTests(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertIn(b"twelveBrain", body)
         self.assertIn("javascript", content_type)
+
+    def test_foundry_endpoints(self) -> None:
+        status, body, _ = self._get("/api/brain/evolution")
+        self.assertEqual(status, 200)
+        foundry = json.loads(body.decode("utf-8"))
+        self.assertTrue(foundry["ok"])
+        self.assertTrue(foundry["modules"]["candidates"])
+        self.assertTrue(foundry["primitives"]["candidates"])
+
+        (self.root / "notes.txt").write_text("one\ntwo\nthree\n", encoding="utf-8")
+        status, payload = self._post(
+            "/api/brain/evolve-primitives",
+            {"candidates": ["peek_lines"]},
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(payload["promoted"], ["peek_lines"])
+        self.assertIn("peek_lines", payload["available_actions"])
+        self.assertTrue(
+            (self.settings.runtime_dir / "evolution" / "primitives" / "peek_lines").exists()
+        )
+
+        status, payload = self._post(
+            "/api/action",
+            {"action": "peek_lines", "target": str(self.root / "notes.txt")},
+        )
+        self.assertEqual(status, 200)
+        self.assertTrue(payload["ok"], payload)
+        self.assertEqual(payload["count"], 3)
+
+        status, payload = self._post(
+            "/api/brain/evolve-modules",
+            {"candidates": ["oracle_exec_surface"], "limit": 8},
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(payload["promoted"], ["oracle_exec_surface"])
+        self.assertIn("oracle_exec_surface", payload["registered"][0]["id"])
+
+        status, body, _ = self._get("/api/brain/evolution")
+        self.assertEqual(status, 200)
+        foundry = json.loads(body.decode("utf-8"))
+        registered = {row["action"] for row in foundry["primitives"]["registered"]}
+        self.assertIn("peek_lines", registered)
+        module_ids = {row["id"] for row in foundry["modules"]["registered"]}
+        self.assertIn("oracle_exec_surface", module_ids)
+
+        with self.assertRaises(urllib.error.HTTPError) as caught:
+            self._post(
+                "/api/brain/evolve-primitives",
+                {"candidates": ["read"]},
+            )
+        self.assertEqual(caught.exception.code, 400)
+        caught.exception.close()
 
 
 if __name__ == "__main__":

@@ -59,6 +59,9 @@ python3 -m twelve.cli brain-immune
 python3 -m twelve.cli brain-immune-status
 python3 -m twelve.cli brain-quarantine-list
 python3 -m twelve.cli brain-audit-module --module oracle_cost --llm-model phi3:latest
+python3 -m twelve.cli brain-evolution-status
+python3 -m twelve.cli brain-evolve-modules --candidate oracle_exec_surface
+python3 -m twelve.cli brain-evolve-primitives --candidate peek_lines
 python3 -m twelve.cli brain-backup --label "checkpoint"
 python3 -m twelve.cli brain-restore golden_base
 ```
@@ -286,12 +289,27 @@ The brain lives in `twelve/brain/` and is versioned `neural-0.4`.
   weight mutations and structural candidates (add neuron, prune neuron, prune
   connections). A candidate is accepted if blind efficiency improves
   (`> 0.001`), if it is a structural compaction within a small tolerance, or
-  if it is an architecture module within `0.02` and passes the LLM audit.
+  if it is an architecture module within `0.02`. The semantic audit is recorded
+  as advisory evidence; the deterministic gates decide.
 - **Architectural evolution** — the module registry
-  (`twelve/architecture.py`) contains reviewed candidates. An accepted module
-  adds one static expert/oracle and one neural head, and is recorded in the
-  backup's `architecture` field. Candidates are considered first, but only
-  after a semantic local-Ollama audit passes.
+  (`twelve/architecture.py`) contains reviewed base modules and persisted
+  evolved modules. An accepted module adds one static expert/oracle and one
+  neural head, and is recorded in the backup's `architecture` field.
+- **Module foundry** — `twelve/evolution.py` promotes new oracle/expert modules
+  only after deterministic gates: identifier shape, no base-head collision,
+  bounded template params, a valid supervision rule and a literal, auditable
+  source file of the declared class attributes. The runtime object is built
+  from the reviewed `EvolvedOracle`/`EvolvedExpert` base, so a generated module
+  cannot add imports, I/O or arbitrary code. Promotion registers the static
+  module immediately; its neural head waits for the next architecture
+  evolution. `brain-evolve-modules` and the Brain UI Foundry panel expose this.
+- **Primitive foundry** — `twelve/primitives.py` promotes new read-only
+  primitives from reviewed templates (`lines`, `tree`, `find`, `digest`,
+  `stat_batch`, `search_count`). Every candidate is validated, passed through
+  `policy_check` and executed once against a bounded workspace slice before
+  promotion. A promoted primitive appends one `action:<name>` feature at the
+  end of the stem; indices `0..51` never move. The base primitives are
+  immutable. `brain-evolve-primitives` and the Foundry panel expose this.
 - **Semantic audit** — a two-stage LLM audit. Stage 1 gets only the module and
   the real architecture, and must restate the concrete concept, name real
   existing heads it is distinct from, and give different positive and negative
@@ -345,6 +363,27 @@ The brain lives in `twelve/brain/` and is versioned `neural-0.4`.
   default audit stays read-only.
 - API: `GET/POST /api/brain/quarantine`, `GET/POST /api/brain/immune`. The
   Brain UI lists quarantined lines and has an `Immune check` button.
+
+### Module and primitive foundry
+
+- `brain-evolution-status` (and `GET /api/brain/evolution`) lists reviewed
+  candidates, validation gates, persisted versions and the currently registered
+  evolved code modules/primitives.
+- `brain-evolve-modules --candidate <id>` or `--all` runs the deterministic
+  module audit. A valid module is materialised as `.twelve/evolution/modules/
+  <id>/module.py` plus a versioned JSON record and registered in the
+  process-wide module registry used by `twelve/architecture.py`. The LLM
+  semantic audit is advisory and recorded,
+  not a runtime controller. Use `brain-evolve` with `--architecture` to add the
+  module's neural head to the brain.
+- `brain-evolve-primitives --candidate <action>` or `--all` validates the
+  template params, runs `policy_check`, executes one bounded probe, and only
+  then persists `.twelve/evolution/primitives/<action>/primitive.py` and the
+  version record. The new action is immediately usable through
+  `Sandbox`/`ActionExecutor` and appends one feature to the versioned stem.
+- Both foundries are deterministic and append-only. They never execute
+  generated source, never widen the sandbox policy and never mutate the Golden
+  Base or the original feature indices.
 
 ## Benchmark: brain vs local LLM
 
@@ -401,6 +440,9 @@ world model replaces a general LLM.
 | GET | `/api/brain/immune` | three-tier immune dashboard + quarantine state |
 | POST | `/api/brain/immune` | blind audit → quarantine → rollback on failure (`dry_run`) |
 | POST | `/api/brain/audit-module` | semantic LLM audit for one module (`module`, `llm_model`, `seed`, `limit`) |
+| GET | `/api/brain/evolution` | module/primitive foundry status and candidates |
+| POST | `/api/brain/evolve-modules` | deterministic module promotion (`candidates`, `all`, `llm_model`) |
+| POST | `/api/brain/evolve-primitives` | sandbox-probed primitive promotion (`candidates`, `all`) |
 | POST | `/api/bisect` | graph/brain bisection (`mode`, `target` or `metric`/`direction`/`threshold`) |
 | POST | `/api/brain/backup` | create a manual immutable backup (`label`) |
 | POST | `/api/brain/restore` | restore a backup (`backup_id`), including `golden_base` |
@@ -435,15 +477,18 @@ curl -s -X POST http://127.0.0.1:8765/api/brain/evolve \
 - One static AI snapshot (`.twelve/ai/current.json`); AI registry history is not versioned.
 - The brain evolves weights, hidden neurons and reviewed architecture modules.
   The original 52 feature indices remain immutable; new primitive features are
-  appended. Runtime code generation is not allowed.
+  appended. Evolved modules and primitives are declarative and audited; the
+  generated source is never imported or executed at runtime.
 - System evolution, neurogenesis, instincts, reflection and the “!?” bridge
   (section 9) are intentionally not implemented.
 - An external local LLM is used only as an offline usefulness auditor for
-  architecture candidates. The blind protocol itself is local and deterministic,
-  and the LLM never controls runtime actions.
+  architecture candidates. Its verdict is advisory evidence; the blind
+  protocol and the foundry gates are local and deterministic, and the LLM never
+  controls runtime actions.
 - The graph is a snapshot, not yet an incremental delta stream.
 - The router/executor action space is
-  `read/stat/list/exec-allowlisted/write-scratch/hash/search`.
+  `read/stat/list/exec-allowlisted/write-scratch/hash/search` plus any promoted,
+  sandbox-probed read-only primitive.
 - No full OverlayFS root; `bwrap` is the kernel sandbox backend.
 - `/sys` scanning is optional because it can be large.
 - The UI caps visible graph nodes for responsiveness.

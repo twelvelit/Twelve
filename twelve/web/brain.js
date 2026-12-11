@@ -31,11 +31,14 @@
     restore: "#fb7185",
     quarantine: "#fb7185",
     immune: "#f97316",
+    module_promote: "#22d3ee",
+    primitive_promote: "#2dd4bf",
     action: "#94a3b8",
   };
 
   const state = {
     model: null,
+    foundry: null,
     actionLog: [],
     nodes: [],
     edges: [],
@@ -349,6 +352,50 @@
     `).join("");
   }
 
+  function renderFoundry() {
+    const root = $("brain-foundry");
+    const moduleSelect = $("brain-foundry-module");
+    const primitiveSelect = $("brain-foundry-primitive");
+    const count = $("brain-foundry-count");
+    const foundry = state.foundry;
+    if (!root || !foundry) return;
+    const modules = foundry.modules?.candidates || [];
+    const primitives = foundry.primitives?.candidates || [];
+    if (count) {
+      count.textContent = `${foundry.modules?.registered?.length || 0} module(s) · ${foundry.primitives?.registered?.length || 0} primitive(s)`;
+    }
+    if (moduleSelect && moduleSelect.options.length === 0) {
+      moduleSelect.innerHTML = modules.map((row) => `<option value="${esc(row.id)}">${esc(row.id)}</option>`).join("");
+    }
+    if (primitiveSelect && primitiveSelect.options.length === 0) {
+      primitiveSelect.innerHTML = primitives.map((row) => `<option value="${esc(row.action)}">${esc(row.action)}</option>`).join("");
+    }
+    const rows = [
+      ...modules.map((row) => ({
+        kind: "module",
+        id: row.id,
+        valid: row.valid,
+        registered: row.registered,
+        template: row.template,
+      })),
+      ...primitives.map((row) => ({
+        kind: "primitive",
+        id: row.action,
+        valid: row.valid,
+        registered: row.registered,
+        template: row.template,
+      })),
+    ];
+    root.innerHTML = rows.map((row) => `
+      <div class="foundry-row ${row.registered ? "registered" : ""}">
+        <span class="pill ${row.valid ? "" : "warn"}">${esc(row.kind)}</span>
+        <span class="foundry-id">${esc(row.id)}</span>
+        <span class="muted small">${esc(row.template)}</span>
+        <span class="muted small">${row.registered ? "registered" : "candidate"}</span>
+      </div>
+    `).join("") || '<span class="muted">No foundry candidates.</span>';
+  }
+
   function renderFeatures() {
     const root = $("brain-features");
     if (!root || !state.model) return;
@@ -434,6 +481,7 @@
     renderGolden();
     renderBackups();
     renderQuarantine();
+    renderFoundry();
     renderFeatures();
     renderChain();
     renderLegend();
@@ -747,11 +795,13 @@
   // ------------------------------------------------------------------ loading
   async function loadModel(options = {}) {
     const fit = options.fit === true;
-    const [model, log] = await Promise.all([
+    const [model, log, foundry] = await Promise.all([
       api("/api/brain/model"),
       api("/api/log?limit=20").catch(() => ({ entries: [] })),
+      api("/api/brain/evolution").catch(() => null),
     ]);
     state.model = model;
+    state.foundry = foundry && foundry.ok ? foundry : null;
     state.actionLog = Array.isArray(log.entries) ? log.entries : [];
     buildGraph(model);
     state.loaded = true;
@@ -779,7 +829,7 @@
 
   function setBusy(busy) {
     state.busy = busy;
-    for (const id of ["brain-train-btn", "brain-evolve-btn", "brain-audit-module-btn", "brain-audit-btn", "brain-immune-btn", "brain-backup-btn"]) {
+    for (const id of ["brain-train-btn", "brain-evolve-btn", "brain-audit-module-btn", "brain-audit-btn", "brain-immune-btn", "brain-backup-btn", "brain-foundry-module-btn", "brain-foundry-primitive-btn", "brain-foundry-all-btn"]) {
       const button = $(id);
       if (button) button.disabled = busy;
     }
@@ -899,6 +949,66 @@
     );
   }
 
+  async function promoteModule() {
+    const candidate = $("brain-foundry-module")?.value;
+    if (!candidate) return;
+    const result = await runOperation("module foundry", () => api("/api/brain/evolve-modules", {
+      method: "POST",
+      body: JSON.stringify({ candidates: [candidate] }),
+    }));
+    const row = (result.results || [])[0] || {};
+    setOpStatus(
+      row.promoted
+        ? `module ${candidate} promoted · head pending architecture evolution`
+        : `module ${candidate} rejected · ${row.reason || "deterministic gates"}`,
+      row.promoted ? "good" : "error",
+    );
+    setLog(
+      row.promoted ? `module ${candidate} code registered` : `module ${candidate} rejected`,
+      row.promoted ? "good" : "error",
+    );
+  }
+
+  async function promotePrimitive() {
+    const candidate = $("brain-foundry-primitive")?.value;
+    if (!candidate) return;
+    const result = await runOperation("primitive foundry", () => api("/api/brain/evolve-primitives", {
+      method: "POST",
+      body: JSON.stringify({ candidates: [candidate] }),
+    }));
+    const row = (result.results || [])[0] || {};
+    setOpStatus(
+      row.promoted
+        ? `primitive ${candidate} promoted · feature dim ${result.feature_dim}`
+        : `primitive ${candidate} rejected · ${row.reason || "audit failed"}`,
+      row.promoted ? "good" : "error",
+    );
+    setLog(
+      row.promoted ? `primitive ${candidate} sandbox-probed and registered` : `primitive ${candidate} rejected`,
+      row.promoted ? "good" : "error",
+    );
+  }
+
+  async function promoteAll() {
+    if (!window.confirm("Promote every valid module and primitive candidate? Each one passes deterministic gates and a sandbox probe first.")) return;
+    const result = await runOperation("foundry", async () => {
+      const modules = await api("/api/brain/evolve-modules", {
+        method: "POST",
+        body: JSON.stringify({ all: true }),
+      });
+      const primitives = await api("/api/brain/evolve-primitives", {
+        method: "POST",
+        body: JSON.stringify({ all: true }),
+      });
+      return { modules, primitives };
+    });
+    setOpStatus(
+      `foundry · ${result.modules.promoted?.length || 0} module(s) · ${result.primitives.promoted?.length || 0} primitive(s)`,
+      "good",
+    );
+    setLog(`foundry promoted ${result.modules.promoted?.length || 0} modules / ${result.primitives.promoted?.length || 0} primitives`, "good");
+  }
+
   async function createBackup() {
     const label = $("brain-backup-label")?.value.trim() || "Manual checkpoint";
     const result = await runOperation("backup", () => api("/api/brain/backup", {
@@ -954,6 +1064,9 @@
     $("brain-audit-module-btn")?.addEventListener("click", auditModule);
     $("brain-audit-btn")?.addEventListener("click", audit);
     $("brain-immune-btn")?.addEventListener("click", immune);
+    $("brain-foundry-module-btn")?.addEventListener("click", promoteModule);
+    $("brain-foundry-primitive-btn")?.addEventListener("click", promotePrimitive);
+    $("brain-foundry-all-btn")?.addEventListener("click", promoteAll);
     $("brain-backup-btn")?.addEventListener("click", createBackup);
 
     canvas.addEventListener("pointerdown", (event) => {

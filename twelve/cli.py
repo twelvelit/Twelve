@@ -15,6 +15,8 @@ from .brain.service import BrainService
 from .brain.store import QUARANTINE_CATEGORIES, BrainStore
 from .builder import GraphBuilder
 from .config import Settings, settings as default_settings
+from .evolution import MODULE_CANDIDATES
+from .primitives import PRIMITIVE_CANDIDATES
 from .sandbox import Sandbox, SandboxError
 from .server import serve
 from .store import StateStore
@@ -82,7 +84,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     action_parser = sub.add_parser("action", help="run a sandboxed primitive")
     action_parser.add_argument(
-        "action", choices=["read", "stat", "list", "exec", "write", "hash", "search"]
+        "action",
+        help="base primitive or a promoted evolved primitive (validated at runtime)",
     )
     action_parser.add_argument("target", help="path or allow-listed command")
     action_parser.add_argument("--modifier", default="{}", help="JSON object")
@@ -208,6 +211,44 @@ def build_parser() -> argparse.ArgumentParser:
     module_audit_parser.add_argument("--seed", type=int, default=default_settings.brain_seed)
     module_audit_parser.add_argument("--limit", type=int, default=None)
     module_audit_parser.add_argument("--json", action="store_true")
+
+    sub.add_parser(
+        "brain-evolution-status",
+        help="show module/primitive foundry candidates and registry state",
+    ).add_argument("--json", action="store_true")
+
+    evolve_modules_parser = sub.add_parser(
+        "brain-evolve-modules",
+        help="validate and promote declarative modules through deterministic gates",
+    )
+    evolve_modules_parser.add_argument(
+        "--candidate",
+        action="append",
+        choices=[candidate.id for candidate in MODULE_CANDIDATES],
+        default=None,
+    )
+    evolve_modules_parser.add_argument(
+        "--all", action="store_true", help="audit every reviewed candidate"
+    )
+    evolve_modules_parser.add_argument("--llm-model", default=None)
+    evolve_modules_parser.add_argument("--seed", type=int, default=default_settings.brain_seed)
+    evolve_modules_parser.add_argument("--limit", type=int, default=None)
+    evolve_modules_parser.add_argument("--json", action="store_true")
+
+    evolve_primitives_parser = sub.add_parser(
+        "brain-evolve-primitives",
+        help="sandbox-probe and promote deterministic read-only primitives",
+    )
+    evolve_primitives_parser.add_argument(
+        "--candidate",
+        action="append",
+        choices=[candidate.action for candidate in PRIMITIVE_CANDIDATES],
+        default=None,
+    )
+    evolve_primitives_parser.add_argument(
+        "--all", action="store_true", help="audit every reviewed candidate"
+    )
+    evolve_primitives_parser.add_argument("--json", action="store_true")
 
     return parser
 
@@ -557,6 +598,84 @@ def main(argv: Sequence[str] | None = None) -> int:
         if args.command == "brain-restore":
             result = _brain(settings).restore(args.backup_id)
             print(json.dumps(result, ensure_ascii=False, indent=2))
+            return 0
+
+        if args.command == "brain-evolution-status":
+            result = _brain(settings).evolution_status()
+            if getattr(args, "json", False):
+                print(json.dumps(result, ensure_ascii=False, indent=2))
+            else:
+                modules = result["modules"]
+                primitives = result["primitives"]
+                print(
+                    f"architecture: {result['architecture']['version']}  "
+                    f"heads={len(result['architecture']['heads'])}  "
+                    f"pending={len(result['architecture']['pending'])}"
+                )
+                print(
+                    f"evolved modules: {len(modules['registered'])} registered  "
+                    f"{len(modules['persisted'])} persisted  "
+                    f"{len(modules['candidates'])} candidates"
+                )
+                for row in modules["candidates"]:
+                    print(
+                        f"  module {row['id']}  valid={row['valid']}  "
+                        f"registered={row['registered']}"
+                    )
+                print(
+                    f"evolved primitives: {len(primitives['registered'])} registered  "
+                    f"{len(primitives['persisted'])} persisted  "
+                    f"{len(primitives['candidates'])} candidates"
+                )
+                for row in primitives["candidates"]:
+                    print(
+                        f"  primitive {row['action']}  valid={row['valid']}  "
+                        f"registered={row['registered']}"
+                    )
+            return 0
+
+        if args.command == "brain-evolve-modules":
+            result = _brain(settings).evolve_modules(
+                candidates=getattr(args, "candidate", None),
+                promote_all=getattr(args, "all", False),
+                model=getattr(args, "llm_model", None),
+                seed=args.seed,
+                limit=args.limit,
+            )
+            if getattr(args, "json", False):
+                print(json.dumps(result, ensure_ascii=False, indent=2))
+            else:
+                print(f"promoted: {', '.join(result['promoted']) or 'none'}")
+                for row in result["results"]:
+                    audit = row.get("audit") or {}
+                    print(
+                        f"  {row['candidate']}: "
+                        f"{'promoted' if row['promoted'] else 'rejected'}  "
+                        f"valid={row['validation']['ok']}  "
+                        f"audit_useful={audit.get('useful')}"
+                    )
+                    if row.get("reason"):
+                        print(f"    reason: {row['reason']}")
+            return 0
+
+        if args.command == "brain-evolve-primitives":
+            result = _brain(settings).evolve_primitives(
+                candidates=getattr(args, "candidate", None),
+                promote_all=getattr(args, "all", False),
+            )
+            if getattr(args, "json", False):
+                print(json.dumps(result, ensure_ascii=False, indent=2))
+            else:
+                print(f"promoted: {', '.join(result['promoted']) or 'none'}")
+                for row in result["results"]:
+                    print(
+                        f"  {row['candidate']}: "
+                        f"{'promoted' if row['promoted'] else 'rejected'}  "
+                        f"valid={row['validation']['ok']}"
+                    )
+                    if row.get("reason"):
+                        print(f"    reason: {row['reason']}")
+                print(f"feature dimension: {result['feature_dim']}")
             return 0
 
         if args.command == "brain-audit":

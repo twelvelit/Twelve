@@ -8,7 +8,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from ..architecture import ALL_HEAD_IDS, BASE_HEAD_IDS
+from ..architecture import ALL_HEAD_IDS, BASE_HEAD_IDS, all_module_specs
 from ..sandbox import Sandbox
 from .features import (
     ACTION_NAMES,
@@ -401,7 +401,61 @@ def _labels(
         or executable_file
         or action in {"hash", "search"}
     ) else 0.0
+    for spec in all_module_specs():
+        if spec.origin != "evolved" or not spec.label_rule:
+            continue
+        if spec.head_id not in labels:
+            labels[spec.head_id] = _rule_label(
+                spec.label_rule, action, kind, success, feature
+            )
     return {head: labels.get(head, 0.0) for head in ALL_HEAD_IDS}
+
+
+def _rule_label(
+    rule: dict[str, Any],
+    action: str,
+    kind: str,
+    success: bool,
+    feature: Any,
+) -> float:
+    """Evaluate an evolved module's declarative supervision rule.
+
+    The rule language is deliberately tiny and deterministic: it can inspect
+    success, action, kind, a named feature value and the mutation flag. It
+    cannot execute code or read the host.
+    """
+    if bool(rule.get("require_success", True)) and not success:
+        return 0.0
+    if "kind_in" in rule and kind not in (rule.get("kind_in") or []):
+        return 0.0
+    if "action_in" in rule and action not in (rule.get("action_in") or []):
+        return 0.0
+    if "mutating" in rule and bool(rule["mutating"]) != (action == "write"):
+        return 0.0
+    if "feature" in rule:
+        value = feature(str(rule["feature"]))
+        op = str(rule.get("op") or ">=")
+        expected = rule.get("value", 0)
+        if op == "bit_set":
+            try:
+                if not (int(value) & int(expected)):
+                    return 0.0
+            except (TypeError, ValueError):
+                return 0.0
+        else:
+            try:
+                left, right = float(value), float(expected)
+            except (TypeError, ValueError):
+                return 0.0
+            if op == ">=" and not left >= right:
+                return 0.0
+            if op == "<=" and not left <= right:
+                return 0.0
+            if op == "==" and left != right:
+                return 0.0
+            if op == "!=" and left == right:
+                return 0.0
+    return 1.0
 
 
 def _real_exec_scenarios(settings: Any, curriculum: Path) -> list[dict[str, Any]]:
