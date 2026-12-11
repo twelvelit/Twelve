@@ -735,7 +735,7 @@
 
   function setBusy(busy) {
     state.busy = busy;
-    for (const id of ["brain-train-btn", "brain-evolve-btn", "brain-audit-btn", "brain-backup-btn"]) {
+    for (const id of ["brain-train-btn", "brain-evolve-btn", "brain-audit-module-btn", "brain-audit-btn", "brain-backup-btn"]) {
       const button = $(id);
       if (button) button.disabled = busy;
     }
@@ -812,6 +812,24 @@
     setLog(`blind audit ${result.verdict}`, result.verdict === "pass" ? "good" : "error");
   }
 
+  async function auditModule() {
+    const module = $("brain-module")?.value || "oracle_cost";
+    const result = await runOperation("module audit", () => api("/api/brain/audit-module", {
+      method: "POST",
+      body: JSON.stringify({ module }),
+    }));
+    const report = result.audit || {};
+    const verdict = report.useful ? "useful" : "not useful";
+    setOpStatus(
+      `${module} · ${verdict} · score ${num(report.score, 2)} · confidence ${num(report.confidence, 2)}`,
+      report.useful ? "good" : "error",
+    );
+    setLog(
+      `audit ${module}: ${report.understanding || report.reason || verdict}`,
+      report.useful ? "good" : "error",
+    );
+  }
+
   async function createBackup() {
     const label = $("brain-backup-label")?.value.trim() || "Manual checkpoint";
     const result = await runOperation("backup", () => api("/api/brain/backup", {
@@ -839,6 +857,7 @@
     $("brain-fit-btn")?.addEventListener("click", fitGraph);
     $("brain-train-btn")?.addEventListener("click", train);
     $("brain-evolve-btn")?.addEventListener("click", evolve);
+    $("brain-audit-module-btn")?.addEventListener("click", auditModule);
     $("brain-audit-btn")?.addEventListener("click", audit);
     $("brain-backup-btn")?.addEventListener("click", createBackup);
 

@@ -291,10 +291,18 @@
         </div>
         <div class="brain-controls">
           <label class="filter"><input id="brain-architecture" type="checkbox"> architecture (LLM-audited)</label>
+          <label>module
+            <select id="brain-module">
+              <option value="oracle_cost">oracle_cost</option>
+              <option value="expert_hardening_recon">expert_hardening_recon</option>
+              <option value="oracle_delta_activity">oracle_delta_activity</option>
+            </select>
+          </label>
         </div>
         <div class="analysis-buttons">
           <button id="brain-train-btn" class="primary">Train</button>
           <button id="brain-evolve-btn">Evolve</button>
+          <button id="brain-audit-module-btn" class="ghost">Audit module</button>
           <button id="brain-audit-btn" class="ghost">Blind audit</button>
         </div>
         <div id="brain-op-status" class="small muted">idle</div>

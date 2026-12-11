@@ -32,6 +32,7 @@ class HttpTests(unittest.TestCase):
             fs_roots=(self.root,),
             host="127.0.0.1",
             port=0,
+            enable_llm_audit=False,
         )
         self.settings.ensure_dirs()
         (self.root / "hello.txt").write_text("hello", encoding="utf-8")
@@ -296,6 +297,17 @@ class HttpTests(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertIn(payload["verdict"], {"pass", "fail"})
         self.assertIn("criteria", payload)
+
+        status, payload = self._post(
+            "/api/brain/audit-module",
+            {"module": "oracle_cost", "limit": 16},
+        )
+        self.assertEqual(status, 200)
+        self.assertTrue(payload["ok"])
+        self.assertEqual(payload["module"]["id"], "oracle_cost")
+        self.assertFalse(payload["audit"]["available"])
+        self.assertFalse(payload["audit"]["useful"])
+        self.assertIn("audit unavailable", payload["audit"]["rejected_by"])
 
         status, body, content_type = self._get("/static/brain.js")
         self.assertEqual(status, 200)

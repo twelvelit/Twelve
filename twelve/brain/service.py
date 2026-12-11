@@ -512,6 +512,15 @@ class BrainService:
                             list(train_set.samples) + list(val_set.samples),
                             model=model_name,
                             client=llm_client,
+                            extra_evidence=self._audit_context(
+                                current_brain,
+                                item,
+                                train_set,
+                                val_set,
+                                blind_set,
+                            ),
+                            known_heads=current_brain.head_ids,
+                            known_modules=[row.id for row in MODULE_SPECS],
                         )
                         audits.append(
                             {
@@ -521,11 +530,16 @@ class BrainService:
                             }
                         )
                         item["llm_audit"] = audit
+                        understanding = str(audit.get("understanding") or "")
                         self.store.log_event(
                             "llm_audit",
                             f"LLM audit {spec.id}: "
                             + ("useful" if audit.get("useful") else "not useful")
-                            + f" ({audit.get('reason', '')[:120]})",
+                            + (
+                                f" · {understanding[:110]}"
+                                if understanding
+                                else f" ({audit.get('reason', '')[:120]})"
+                            ),
                             audit,
                         )
                         if not audit.get("useful"):
@@ -562,7 +576,12 @@ class BrainService:
                                 "available": row.get("available"),
                                 "useful": row.get("useful"),
                                 "score": row.get("score"),
+                                "confidence": row.get("confidence"),
                                 "reason": row.get("reason"),
+                                "understanding": row.get("understanding"),
+                                "distinct_from": row.get("distinct_from"),
+                                "checks": row.get("checks"),
+                                "rejected_by": row.get("rejected_by"),
                             }
                             for row in audits
                         ],
@@ -601,6 +620,8 @@ class BrainService:
                             {
                                 "module": row["module"],
                                 "useful": row.get("useful"),
+                                "score": row.get("score"),
+                                "understanding": row.get("understanding"),
                                 "reason": row.get("reason"),
                             }
                             for row in audits
@@ -651,6 +672,70 @@ class BrainService:
                 "architecture": architecture_info(current_brain.head_ids),
                 "backup": _summary(self.store.current()),
             }
+
+    def _audit_context(
+        self,
+        current_brain: Brain,
+        item: dict[str, Any],
+        train_set: Dataset,
+        val_set: Dataset,
+        blind_set: Dataset,
+    ) -> dict[str, Any]:
+        """Concrete architecture context for a semantic module audit.
+
+        The LLM must reason about the real head set, the real candidate metrics
+        and the immovable invariants, not about a made-up agent.
+        """
+        try:
+            versions = self.store.list_versions(8)
+        except Exception:  # the version chain is optional evidence
+            versions = []
+        return {
+            "architecture": architecture_info(current_brain.head_ids),
+            "existing_heads": [
+                {
+                    "head_id": head,
+                    "label": HEAD_LABELS.get(head, head),
+                    "kind": HEAD_KIND.get(head, "unknown"),
+                }
+                for head in current_brain.head_ids
+            ],
+            "module_registry": [spec.to_dict() for spec in MODULE_SPECS],
+            "candidate": {
+                "name": item.get("name"),
+                "module": item.get("module"),
+                "efficiency": item.get("efficiency"),
+                "val_accuracy": item.get("val_accuracy"),
+                "blind_accuracy": item.get("blind_accuracy"),
+                "params": item.get("params"),
+                "hidden": item.get("hidden"),
+                "mutations": item.get("mutations") or [],
+            },
+            "dataset": {
+                "train": len(train_set.samples),
+                "validation": len(val_set.samples),
+                "blind": len(blind_set.samples),
+                "blind_seed_separated": True,
+                "blind_excludes_real_samples": True,
+            },
+            "version_chain": [
+                {
+                    "version": row.get("version"),
+                    "score": row.get("score"),
+                    "significant": row.get("significant"),
+                    "summary": row.get("summary"),
+                }
+                for row in versions
+            ],
+            "invariants": [
+                "a module adds one static expert/oracle and one neural head",
+                "modules never generate code or primitives at runtime",
+                "neural output never overrides the sandbox policy",
+                "base feature indices 0..51 are immutable",
+                "LLM audit is advisory; deterministic gates decide acceptance",
+                "no instinct, reflection or bridge layer is involved",
+            ],
+        }
 
     def _candidate(
         self,
@@ -776,6 +861,81 @@ class BrainService:
                 "current": current,
                 "golden": golden,
                 "blind_samples": len(blind_set.samples),
+            }
+
+    def audit_module(
+        self,
+        module_id: str,
+        *,
+        model: str | None = None,
+        client: Any | None = None,
+        seed: int = 12012,
+        limit: int | None = None,
+    ) -> dict[str, Any]:
+        """Run the semantic usefulness audit for one predefined module.
+
+        This is an advisory report over real dataset evidence and the current
+        architecture. It never mutates the brain, the policy or the head set.
+        """
+        spec = next((row for row in MODULE_SPECS if row.id == module_id), None)
+        if spec is None:
+            raise ValueError(f"unknown module: {module_id}")
+        model_name = model or self.settings.ollama_model
+        if client is None and self.settings.enable_llm_audit:
+            client = llm_audit.OllamaClient(
+                self.settings.ollama_url, timeout=self.settings.llm_audit_timeout
+            )
+        with self._lock:
+            train_set, val_set, blind_set = self._datasets(seed, limit)
+            current_payload = self.store.current()
+            current_brain = Brain.from_dict(current_payload)
+            current_metrics = _measure(
+                current_brain,
+                val_set,
+                blind_set,
+                trained=_is_trained(current_payload),
+            )
+            pending = spec.head_id not in current_brain.head_ids
+            item = {
+                "name": f"add_head:{spec.id}",
+                "module": spec.id,
+                "efficiency": current_metrics.get("efficiency"),
+                "val_accuracy": current_metrics.get("accuracy"),
+                "blind_accuracy": current_metrics.get("blind_accuracy"),
+                "params": current_brain.parameter_count(),
+                "hidden": current_brain.hidden,
+                "mutations": (
+                    [{"type": "add_head", "module": spec.id}] if pending else []
+                ),
+            }
+            audit = llm_audit.audit_module(
+                spec,
+                list(train_set.samples) + list(val_set.samples),
+                model=model_name,
+                client=client,
+                extra_evidence=self._audit_context(
+                    current_brain,
+                    item,
+                    train_set,
+                    val_set,
+                    blind_set,
+                ),
+                known_heads=current_brain.head_ids,
+                known_modules=[row.id for row in MODULE_SPECS],
+            )
+            self.store.log_event(
+                "llm_audit",
+                f"standalone LLM audit {spec.id}: "
+                + ("useful" if audit.get("useful") else "not useful"),
+                {"module": spec.id, "audit": audit},
+            )
+            return {
+                "ok": True,
+                "module": spec.to_dict(),
+                "pending": pending,
+                "audit": audit,
+                "architecture": architecture_info(current_brain.head_ids),
+                "current_id": current_payload.get("id"),
             }
 
     # ------------------------------------------------------------------ backups

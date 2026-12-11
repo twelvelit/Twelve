@@ -501,7 +501,8 @@ input:focus, select:focus { border-color: #2f6f62; box-shadow: 0 0 0 2px rgba(11
   text-transform: uppercase;
   letter-spacing: .08em;
 }
-.brain-controls input { padding: 5px 7px; font-size: 11px; }
+.brain-controls input,
+.brain-controls select { padding: 5px 7px; font-size: 11px; }
 
 .analysis-buttons { display: flex; flex-wrap: wrap; gap: 6px; }
 .analysis-buttons button { flex: 1 1 auto; }

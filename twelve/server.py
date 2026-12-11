@@ -251,6 +251,23 @@ class TwelveApp:
         limit = None if limit in (None, 0) else _clamp_int(limit, 4, 500, 160)
         return self._brain().audit(seed=seed, limit=limit)
 
+    def brain_audit_module(self, payload: dict[str, Any]) -> dict[str, Any]:
+        module_id = payload.get("module") or payload.get("module_id")
+        if not isinstance(module_id, str) or not module_id:
+            raise ValueError("module must be a non-empty string")
+        llm_model = payload.get("llm_model")
+        if llm_model is not None and not isinstance(llm_model, str):
+            raise ValueError("llm_model must be a string")
+        seed = _clamp_int(payload.get("seed"), 1, 10_000_000, self.settings.brain_seed)
+        limit = payload.get("limit")
+        limit = None if limit in (None, 0) else _clamp_int(limit, 4, 500, 160)
+        return self._brain().audit_module(
+            module_id,
+            model=llm_model or None,
+            seed=seed,
+            limit=limit,
+        )
+
     def ai_analyze(self, payload: dict[str, Any]) -> dict[str, Any]:
         focus = payload.get("focus_node_id")
         if focus is not None and not isinstance(focus, str):
@@ -414,6 +431,9 @@ class TwelveRequestHandler(BaseHTTPRequestHandler):
                 return
             if path == "/api/brain/audit":
                 self._send_json(self.app.brain_audit(payload))
+                return
+            if path == "/api/brain/audit-module":
+                self._send_json(self.app.brain_audit_module(payload))
                 return
             self._send_json({"ok": False, "error": "not found"}, HTTPStatus.NOT_FOUND)
         except ValueError as exc:

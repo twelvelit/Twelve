@@ -52,6 +52,7 @@ python3 -m twelve.cli brain-train --epochs 24
 python3 -m twelve.cli brain-evolve --generations 3 --population 5
 python3 -m twelve.cli brain-evolve --generations 3 --population 5 --architecture --llm-model phi3:latest
 python3 -m twelve.cli brain-audit
+python3 -m twelve.cli brain-audit-module --module oracle_cost --llm-model phi3:latest
 python3 -m twelve.cli brain-backup --label "checkpoint"
 python3 -m twelve.cli brain-restore golden_base
 ```
@@ -272,9 +273,18 @@ The brain lives in `twelve/brain/` and is versioned `neural-0.4`.
   (`twelve/architecture.py`) contains reviewed candidates. An accepted module
   adds one static expert/oracle and one neural head, and is recorded in the
   backup's `architecture` field. Candidates are considered first, but only
-  after a local Ollama usefulness audit returns an explicit `useful=true`.
-  The audit receives real sample evidence (label balance, positive/negative
-  examples). The LLM is an auditor, not a runtime controller.
+  after a semantic local-Ollama audit passes.
+- **Semantic audit** — a two-stage LLM audit. Stage 1 gets only the module and
+  the real architecture, and must restate the concrete concept, name real
+  existing heads it is distinct from, and give different positive and negative
+  examples. Stage 2 gets that explanation plus real sample evidence and must
+  judge learnability, safety, redundancy, usefulness and confidence. The
+  merged response is machine-checked: bare `{"useful": true}`, an unrelated
+  summary, invented head names, identical examples or a low score reject the
+  candidate. The audit sees real sample evidence, the current head set, the
+  module registry, dataset sizes, the graph version chain and the immutable
+  invariants. `brain-audit-module` runs the same audit standalone. The LLM is
+  an auditor, not a runtime controller; deterministic gates still decide.
 - **Efficiency** — `0.4 × validation accuracy + 0.4 × blind accuracy +
   0.1 × (1 − validation loss) + 0.1 × (1 − blind loss)`, plus per-head
   accuracy/loss/Brier/calibration.
@@ -348,6 +358,7 @@ world model replaces a general LLM.
 | POST | `/api/brain/train` | train (`epochs`, `lr`, `seed`, `limit`, `label`) |
 | POST | `/api/brain/evolve` | evolve (`generations`, `population`, `structural`, `architecture`, `llm_model`, `epochs_per_candidate`) |
 | POST | `/api/brain/audit` | run the blind holdout protocol |
+| POST | `/api/brain/audit-module` | semantic LLM audit for one module (`module`, `llm_model`, `seed`, `limit`) |
 | POST | `/api/brain/backup` | create a manual immutable backup (`label`) |
 | POST | `/api/brain/restore` | restore a backup (`backup_id`), including `golden_base` |
 

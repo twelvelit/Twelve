@@ -22,6 +22,28 @@ from twelve.config import Settings
 from twelve.sandbox import Sandbox
 
 
+def _audit_payload(**overrides: object) -> dict[str, object]:
+    payload: dict[str, object] = {
+        "understanding": (
+            "Separates cheap atomic primitives from expensive mutating "
+            "operations by cost, graph delta and hardening posture."
+        ),
+        "positive_example": "stat on a small /proc file is cheap and atomic.",
+        "negative_example": "exec of a shell pipeline is expensive and mutating.",
+        "distinct_from": ["oracle_exit", "oracle_chain"],
+        "distinct": True,
+        "learnable": True,
+        "safe": True,
+        "redundant": False,
+        "useful": True,
+        "score": 0.9,
+        "confidence": 0.8,
+        "reason": "adds a distinct, learnable signal",
+    }
+    payload.update(overrides)
+    return payload
+
+
 class BrainTests(unittest.TestCase):
     def setUp(self) -> None:
         runtime = Path.cwd() / ".twelve"
@@ -227,34 +249,87 @@ class BrainTests(unittest.TestCase):
         self.assertIn("hash", dataset.stats["actions"])
         self.assertIn("search", dataset.stats["actions"])
 
-    def test_llm_audit_parses_and_requires_an_explicit_useful_verdict(self) -> None:
+    def test_llm_audit_requires_semantic_understanding(self) -> None:
+        module = MODULE_BY_ID["oracle_cost"]
+        known_heads = [
+            "expert_privilege_recon",
+            "oracle_exit",
+            "oracle_chain",
+        ]
         parsed = llm_audit.parse_response(
-            'noise ```json {"useful": true, "score": 0.8, "reason": "distinct"} ```'
+            'noise ```json '
+            + json.dumps(_audit_payload())
+            + " ```",
+            module=module,
+            known_heads=known_heads,
         )
         self.assertTrue(parsed["useful"])
-        self.assertEqual(parsed["score"], 0.8)
+        self.assertEqual(parsed["score"], 0.9)
+        self.assertTrue(parsed["checks"]["relevant"])
+        self.assertTrue(parsed["checks"]["known_distinct"])
+
+        bare = llm_audit.parse_response('{"useful": true, "score": 0.9}')
+        self.assertFalse(bare["useful"])
+        self.assertIn("no concrete understanding of the module", bare["reason"])
+
+        irrelevant = llm_audit.parse_response(
+            json.dumps(
+                _audit_payload(
+                    understanding="This module is vaguely important for the agent."
+                )
+            ),
+            module=module,
+            known_heads=known_heads,
+        )
+        self.assertFalse(irrelevant["useful"])
+        self.assertFalse(irrelevant["checks"]["relevant"])
+
+        invented = llm_audit.parse_response(
+            json.dumps(
+                _audit_payload(distinct_from=["oracle_made_up", "oracle_exit"])
+            ),
+            module=module,
+            known_heads=known_heads,
+        )
+        self.assertFalse(invented["useful"])
+        self.assertFalse(invented["checks"]["known_distinct"])
+
+        inferred = _audit_payload(distinct_from=["oracle_exit"])
+        inferred.pop("distinct")
+        inferred_parsed = llm_audit.parse_response(
+            json.dumps(inferred),
+            module=module,
+            known_heads=known_heads,
+        )
+        self.assertTrue(inferred_parsed["useful"])
+        self.assertTrue(inferred_parsed["checks"]["distinct"])
 
         class FakeClient:
             def generate(self, prompt: str, model: str) -> str:
-                return json.dumps(
-                    {"useful": True, "score": 0.9, "reason": "learnable signal"}
-                )
+                return json.dumps(_audit_payload())
 
         dataset = build_dataset(
             self.settings, self.sandbox, seed=5, limit=24, include_real=False
         )
         audit = llm_audit.audit_module(
-            MODULE_BY_ID["oracle_cost"],
+            module,
             dataset.samples,
             model="fake",
             client=FakeClient(),
+            known_heads=known_heads,
+            extra_evidence={
+                "existing_heads": [{"head_id": head} for head in known_heads],
+                "module_registry": [{"id": "oracle_cost"}],
+            },
         )
         self.assertTrue(audit["available"])
         self.assertTrue(audit["useful"])
         self.assertGreater(audit["evidence"]["samples"], 0)
+        self.assertTrue(audit["understanding"])
+        self.assertTrue(audit["checks"]["examples"])
 
         unavailable = llm_audit.audit_module(
-            MODULE_BY_ID["oracle_cost"],
+            module,
             dataset.samples,
             model="fake",
             client=None,
@@ -262,12 +337,91 @@ class BrainTests(unittest.TestCase):
         self.assertFalse(unavailable["available"])
         self.assertFalse(unavailable["useful"])
 
+    def test_llm_audit_rejects_without_comprehension(self) -> None:
+        class BadClient:
+            def generate(self, prompt: str, model: str) -> str:
+                return "I think this module is probably useful."
+
+        dataset = build_dataset(
+            self.settings, self.sandbox, seed=5, limit=16, include_real=False
+        )
+        audit = llm_audit.audit_module(
+            MODULE_BY_ID["oracle_cost"],
+            dataset.samples,
+            model="fake",
+            client=BadClient(),
+            known_heads=["oracle_exit", "oracle_chain"],
+        )
+        self.assertTrue(audit["available"])
+        self.assertFalse(audit["useful"])
+        self.assertIn("stage 1", audit["reason"])
+        self.assertFalse(audit["stages"]["understanding"]["ok"])
+        self.assertTrue(audit["rejected_by"])
+
+    def test_standalone_module_audit_uses_real_context(self) -> None:
+        class FakeClient:
+            def __init__(self) -> None:
+                self.prompts: list[str] = []
+
+            def generate(self, prompt: str, model: str) -> str:
+                self.prompts.append(prompt)
+                payload = _audit_payload()
+                if "STAGE 1" in prompt:
+                    return json.dumps(
+                        {
+                            key: payload[key]
+                            for key in (
+                                "understanding",
+                                "positive_example",
+                                "negative_example",
+                                "distinct_from",
+                                "distinct",
+                            )
+                        }
+                    )
+                return json.dumps(
+                    {
+                        key: payload[key]
+                        for key in (
+                            "learnable",
+                            "safe",
+                            "redundant",
+                            "useful",
+                            "score",
+                            "confidence",
+                            "reason",
+                        )
+                    }
+                )
+
+        fake = FakeClient()
+        result = self.brain.audit_module(
+            "oracle_cost",
+            client=fake,
+            seed=5,
+            limit=24,
+        )
+        self.assertTrue(result["ok"])
+        self.assertTrue(result["pending"])
+        self.assertTrue(result["audit"]["useful"])
+        self.assertEqual(len(fake.prompts), 2)
+        prompt = "\n".join(fake.prompts)
+        self.assertIn('"existing_heads"', prompt)
+        self.assertIn('"module_registry"', prompt)
+        self.assertIn('"invariants"', prompt)
+        self.assertIn("oracle_cost", prompt)
+        self.assertIn("expert_system_recon", prompt)
+        self.assertTrue(result["audit"]["stages"]["understanding"]["ok"])
+        self.assertTrue(result["audit"]["stages"]["verdict"]["ok"])
+        self.assertEqual(result["audit"]["evidence"]["candidate"]["module"], "oracle_cost")
+
+        with self.assertRaises(ValueError):
+            self.brain.audit_module("missing_module", client=fake)
+
     def test_architecture_evolution_activates_static_module(self) -> None:
         class FakeClient:
             def generate(self, prompt: str, model: str) -> str:
-                return json.dumps(
-                    {"useful": True, "score": 0.9, "reason": "adds a cost head"}
-                )
+                return json.dumps(_audit_payload())
 
         self.brain.train(epochs=4, seed=9, limit=40)
         result = self.brain.evolve(

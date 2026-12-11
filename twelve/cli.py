@@ -9,6 +9,7 @@ from typing import Sequence
 from .actions import ActionExecutor
 from .agent import AgentWorkflow
 from .ai.engine import ExpertSystem
+from .architecture import MODULE_SPECS
 from .brain.service import BrainService
 from .builder import GraphBuilder
 from .config import Settings, settings as default_settings
@@ -116,6 +117,18 @@ def build_parser() -> argparse.ArgumentParser:
     brain_audit_parser.add_argument("--seed", type=int, default=default_settings.brain_seed)
     brain_audit_parser.add_argument("--limit", type=int, default=None)
     brain_audit_parser.add_argument("--json", action="store_true")
+
+    module_audit_parser = sub.add_parser(
+        "brain-audit-module",
+        help="run the semantic LLM usefulness audit for one module",
+    )
+    module_audit_parser.add_argument(
+        "--module", required=True, choices=[spec.id for spec in MODULE_SPECS]
+    )
+    module_audit_parser.add_argument("--llm-model", default=None)
+    module_audit_parser.add_argument("--seed", type=int, default=default_settings.brain_seed)
+    module_audit_parser.add_argument("--limit", type=int, default=None)
+    module_audit_parser.add_argument("--json", action="store_true")
 
     return parser
 
@@ -397,6 +410,37 @@ def main(argv: Sequence[str] | None = None) -> int:
                     f"golden: {result['golden']['efficiency']}"
                 )
                 print(f"blind samples: {result['blind_samples']}")
+            return 0
+
+        if args.command == "brain-audit-module":
+            result = _brain(settings).audit_module(
+                args.module,
+                model=getattr(args, "llm_model", None),
+                seed=args.seed,
+                limit=args.limit,
+            )
+            if getattr(args, "json", False):
+                print(json.dumps(result, ensure_ascii=False, indent=2))
+            else:
+                audit = result["audit"]
+                print(
+                    f"module: {result['module']['id']}  "
+                    f"pending={result['pending']}  "
+                    f"useful={audit.get('useful')}  "
+                    f"score={audit.get('score')}  "
+                    f"confidence={audit.get('confidence')}"
+                )
+                if audit.get("understanding"):
+                    print(f"understanding: {audit['understanding']}")
+                if audit.get("distinct_from"):
+                    print(f"distinct from: {', '.join(audit['distinct_from'])}")
+                if audit.get("positive_example"):
+                    print(f"positive: {audit['positive_example']}")
+                if audit.get("negative_example"):
+                    print(f"negative: {audit['negative_example']}")
+                if audit.get("rejected_by"):
+                    print(f"rejected by: {', '.join(audit['rejected_by'])}")
+                print(f"reason: {audit.get('reason', '')}")
             return 0
 
         if args.command == "analyze":
