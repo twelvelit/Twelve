@@ -38,6 +38,8 @@ python3 -m twelve.cli scan
 python3 -m twelve.cli versions --limit 10
 python3 -m twelve.cli deltas --limit 10
 python3 -m twelve.cli deltas --id <delta-id> --json
+python3 -m twelve.cli bisect --node <node-id>
+python3 -m twelve.cli bisect --delta-score 0.6 --json
 python3 -m twelve.cli sandbox-status
 python3 -m twelve.cli action stat /proc/self/status
 python3 -m twelve.cli action exec "uname -a"
@@ -178,6 +180,18 @@ Each scan increments a graph version. The chain links `version`,
 `python3 -m twelve.cli versions` and `python3 -m twelve.cli deltas`. The OS UI
 shows the version timeline; clicking a version re-applies its highlights to
 the current graph.
+
+`bisect.py` binary-searches the retained chain for the first version where a
+semantic predicate becomes true: a node/edge appears, a field changes, a delta
+score crosses a threshold, or a delta becomes significant. For short chains it
+also verifies monotonicity and falls back to a linear scan when the history is
+not monotonic. Brain backups can be bisected the same way by metric
+(`efficiency`, `accuracy`, `blind_accuracy`, `loss`, `params`, …). Bisection is
+read-only. CLI: `python3 -m twelve.cli bisect --node <id>`,
+`--absent`, `--edge <id>`, `--field <name> --op eq --value <v>`,
+`--delta-score <x>`, `--significant`, or `--mode brain --below <x>`.
+API: `POST /api/bisect`. The node panel has a `Bisect presence` button that
+shows the first version containing the selected node.
 
 Real transitions are appended to the training split as `graph_delta` samples
 in chronological order. Each sample carries both the current transition shape
@@ -359,6 +373,7 @@ world model replaces a general LLM.
 | POST | `/api/brain/evolve` | evolve (`generations`, `population`, `structural`, `architecture`, `llm_model`, `epochs_per_candidate`) |
 | POST | `/api/brain/audit` | run the blind holdout protocol |
 | POST | `/api/brain/audit-module` | semantic LLM audit for one module (`module`, `llm_model`, `seed`, `limit`) |
+| POST | `/api/bisect` | graph/brain bisection (`mode`, `target` or `metric`/`direction`/`threshold`) |
 | POST | `/api/brain/backup` | create a manual immutable backup (`label`) |
 | POST | `/api/brain/restore` | restore a backup (`backup_id`), including `golden_base` |
 
@@ -408,7 +423,7 @@ curl -s -X POST http://127.0.0.1:8765/api/brain/evolve \
 ## Next phases (from the concept)
 
 1. Motor bridge: action IDs, target node IDs, modifiers, delta graph.
-2. Delta versioning, bisection and quarantine.
+2. Delta versioning and quarantine (bisection is implemented).
 3. External oracle/LLM audit behind the blind protocol (not required now).
 4. Neurogenesis and the data channel — explicitly deferred, together with
    section 9 (“!?”), instincts and reflection.

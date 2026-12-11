@@ -10,7 +10,9 @@ from .actions import ActionExecutor
 from .agent import AgentWorkflow
 from .ai.engine import ExpertSystem
 from .architecture import MODULE_SPECS
+from .bisect import BRAIN_METRICS, GRAPH_OPS, bisect_brain, bisect_graph
 from .brain.service import BrainService
+from .brain.store import BrainStore
 from .builder import GraphBuilder
 from .config import Settings, settings as default_settings
 from .sandbox import Sandbox, SandboxError
@@ -45,6 +47,38 @@ def build_parser() -> argparse.ArgumentParser:
     versions_parser = sub.add_parser("versions", help="print the graph version chain")
     versions_parser.add_argument("--limit", type=int, default=20)
     versions_parser.add_argument("--json", action="store_true")
+
+    bisect_parser = sub.add_parser(
+        "bisect", help="binary-search graph versions or brain backups"
+    )
+    bisect_parser.add_argument("--mode", choices=["graph", "brain"], default="graph")
+    bisect_parser.add_argument(
+        "--node", default=None, help="find the first version with this node id"
+    )
+    bisect_parser.add_argument(
+        "--absent",
+        action="store_true",
+        help="find the first version without --node",
+    )
+    bisect_parser.add_argument(
+        "--edge", default=None, help="find the first version with this edge id"
+    )
+    bisect_parser.add_argument("--field", default=None, help="node/edge field to search")
+    bisect_parser.add_argument(
+        "--op", choices=sorted(GRAPH_OPS), default="eq", help="field comparison"
+    )
+    bisect_parser.add_argument("--value", default=None, help="field comparison value")
+    bisect_parser.add_argument("--delta-score", type=float, default=None)
+    bisect_parser.add_argument("--significant", action="store_true")
+    bisect_parser.add_argument("--from-version", type=int, default=None)
+    bisect_parser.add_argument("--to-version", type=int, default=None)
+    bisect_parser.add_argument(
+        "--metric", choices=sorted(BRAIN_METRICS), default="efficiency"
+    )
+    bisect_parser.add_argument("--below", type=float, default=None)
+    bisect_parser.add_argument("--above", type=float, default=None)
+    bisect_parser.add_argument("--since", default=None, help="backup id to start from")
+    bisect_parser.add_argument("--json", action="store_true")
 
     action_parser = sub.add_parser("action", help="run a sandboxed primitive")
     action_parser.add_argument(
@@ -137,6 +171,62 @@ def _brain(settings: Settings) -> BrainService:
     return BrainService(settings, Sandbox(settings))
 
 
+def _bisect_target(args: argparse.Namespace) -> dict[str, object]:
+    if args.node:
+        if args.absent:
+            return {"kind": "absent_node", "id": args.node}
+        return {"kind": "node", "id": args.node}
+    if args.edge:
+        return {"kind": "edge", "id": args.edge}
+    if args.field:
+        if args.value is None and args.op != "exists":
+            raise ValueError(f"--field with --op {args.op} needs --value")
+        return {
+            "kind": "field",
+            "field": args.field,
+            "op": args.op,
+            "value": args.value,
+        }
+    if args.delta_score is not None:
+        return {"kind": "delta_score", "value": args.delta_score}
+    if args.significant:
+        return {"kind": "significant"}
+    raise ValueError(
+        "graph bisection needs --node, --edge, --field, --delta-score or --significant"
+    )
+
+
+def _print_bisect(result: dict[str, object]) -> None:
+    if result.get("mode") == "brain":
+        print(
+            f"brain bisect: {result['metric']} {result['direction']} "
+            f"{result['threshold']}  method={result['method']}  checked={len(result['checks'])}"
+        )
+    else:
+        target = result["target"]
+        print(
+            f"graph bisect: {target}  method={result['method']}  "
+            f"checked={len(result['checks'])}"
+        )
+    first = result.get("first_true")
+    last = result.get("last_false")
+    if first:
+        label = first.get("version", first.get("id"))
+        print(f"first match: {label}")
+    else:
+        print("first match: none")
+    if last:
+        label = last.get("version", last.get("id"))
+        print(f"last non-match: {label}")
+    print(f"monotonic: {result.get('monotonic')}")
+    brain = result.get("mode") == "brain"
+    for row in result.get("checks") or []:
+        hit = row.get("bad") if brain else row.get("match")
+        marker = "match" if hit else "no"
+        label = row.get("id") if brain else row.get("version")
+        print(f"  {label}  {marker}")
+
+
 def _add_scan_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--root",
@@ -220,6 +310,31 @@ def main(argv: Sequence[str] | None = None) -> int:
                         f"score={row['score']}  {marker}  {row['summary']}"
                     )
             return 0
+
+        if args.command == "bisect":
+            if args.mode == "brain":
+                if (args.below is None) == (args.above is None):
+                    raise ValueError("brain bisection needs exactly one of --below/--above")
+                result = bisect_brain(
+                    BrainStore(settings),
+                    metric=args.metric,
+                    direction="below" if args.below is not None else "above",
+                    threshold=args.below if args.below is not None else args.above,
+                    since=args.since,
+                )
+            else:
+                target = _bisect_target(args)
+                result = bisect_graph(
+                    StateStore(settings),
+                    target,
+                    from_version=args.from_version,
+                    to_version=args.to_version,
+                )
+            if getattr(args, "json", False):
+                print(json.dumps(result, ensure_ascii=False, indent=2))
+            else:
+                _print_bisect(result)
+            return 0 if result.get("ok") else 1
 
         if args.command == "deltas":
             store = StateStore(settings)

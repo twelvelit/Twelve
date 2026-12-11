@@ -247,6 +247,45 @@ class HttpTests(unittest.TestCase):
         self.assertEqual([row["version"] for row in versions["versions"]], [1, 2])
         self.assertEqual(versions["versions"][-1]["id"], last["id"])
 
+    def test_bisect_endpoint(self) -> None:
+        status, payload = self._post(
+            "/api/scan",
+            {"include_proc": False, "include_fs": True, "roots": [str(self.root)]},
+        )
+        self.assertEqual(status, 200)
+        (self.root / "bisect-file.txt").write_text("bisect\n", encoding="utf-8")
+        status, payload = self._post(
+            "/api/scan",
+            {"include_proc": False, "include_fs": True, "roots": [str(self.root)]},
+        )
+        self.assertEqual(status, 200)
+        added = payload["graph"]["last_delta"]["added_ids"]
+        self.assertTrue(added)
+        node_id = added[0]
+
+        status, result = self._post(
+            "/api/bisect",
+            {"mode": "graph", "target": {"kind": "node", "id": node_id}},
+        )
+        self.assertEqual(status, 200)
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["mode"], "graph")
+        self.assertEqual(result["first_true"]["version"], 2)
+
+        status, result = self._post(
+            "/api/bisect",
+            {
+                "mode": "brain",
+                "metric": "efficiency",
+                "direction": "above",
+                "threshold": -1,
+            },
+        )
+        self.assertEqual(status, 200)
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["mode"], "brain")
+        self.assertEqual(result["first_true"]["id"], "golden_base")
+
     def test_brain_endpoints(self) -> None:
         status, body, content_type = self._get("/api/brain/status")
         self.assertEqual(status, 200)

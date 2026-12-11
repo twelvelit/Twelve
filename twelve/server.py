@@ -13,6 +13,8 @@ from . import __version__
 from .actions import ActionExecutor
 from .agent import AgentWorkflow
 from .ai.engine import ExpertSystem
+from .bisect import bisect_brain, bisect_graph
+from .brain.store import BrainStore
 from .builder import GraphBuilder
 from .config import Settings, settings as default_settings
 from .sandbox import Sandbox
@@ -165,6 +167,33 @@ class TwelveApp:
             "version": self.store.summary().get("version", 0),
             "versions": self.store.list_versions(limit),
         }
+
+    def bisect(self, payload: dict[str, Any]) -> dict[str, Any]:
+        mode = str(payload.get("mode") or "graph").strip().lower()
+        if mode not in {"graph", "brain"}:
+            raise ValueError("mode must be 'graph' or 'brain'")
+        if mode == "brain":
+            threshold = payload.get("threshold")
+            if threshold is None:
+                raise ValueError("brain bisection requires a threshold")
+            result = bisect_brain(
+                BrainStore(self.settings),
+                metric=str(payload.get("metric") or "efficiency"),
+                direction=str(payload.get("direction") or "below"),
+                threshold=float(threshold),
+                since=payload.get("since"),
+            )
+        else:
+            target = payload.get("target")
+            if not isinstance(target, dict):
+                raise ValueError("graph bisection requires a target object")
+            result = bisect_graph(
+                self.store,
+                target,
+                from_version=_optional_int(payload.get("from_version")),
+                to_version=_optional_int(payload.get("to_version")),
+            )
+        return {"ok": True, **result}
 
     # ------------------------------------------------------------------ AI layer
     def ai_status(self) -> dict[str, Any]:
@@ -435,6 +464,9 @@ class TwelveRequestHandler(BaseHTTPRequestHandler):
             if path == "/api/brain/audit-module":
                 self._send_json(self.app.brain_audit_module(payload))
                 return
+            if path == "/api/bisect":
+                self._send_json(self.app.bisect(payload))
+                return
             self._send_json({"ok": False, "error": "not found"}, HTTPStatus.NOT_FOUND)
         except ValueError as exc:
             self._send_json({"ok": False, "error": str(exc)}, HTTPStatus.BAD_REQUEST)
@@ -545,6 +577,15 @@ def _clamp_float(value: Any, minimum: float, maximum: float, default: float) -> 
     except (TypeError, ValueError):
         return default
     return max(minimum, min(maximum, number))
+
+
+def _optional_int(value: Any) -> int | None:
+    if value is None or value == "":
+        return None
+    try:
+        return int(value)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("version bounds must be integers") from exc
 
 
 def _query_int(query: dict[str, list[str]], name: str, default: int | None) -> int | None:

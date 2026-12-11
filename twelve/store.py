@@ -275,7 +275,16 @@ class StateStore:
     def _new_snapshot_id(self) -> str:
         stamp = time.strftime("%Y%m%dT%H%M%S", time.gmtime())
         millis = int((time.time() % 1) * 1000)
-        return f"snap_{stamp}_{millis:03d}"
+        base = f"snap_{stamp}_{millis:03d}"
+        candidate = base
+        suffix = 1
+        # Rapid scans can land in the same millisecond. Never let a snapshot
+        # overwrite an earlier version: the version chain and bisection depend
+        # on one immutable file per snapshot id.
+        while (self.settings.snapshot_dir / f"{candidate}.json").exists():
+            candidate = f"{base}_{suffix:02d}"
+            suffix += 1
+        return candidate
 
     def _write_json(self, path: Path, payload: dict[str, Any]) -> None:
         tmp = path.with_suffix(path.suffix + ".tmp")

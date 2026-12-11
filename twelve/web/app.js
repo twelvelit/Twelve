@@ -776,6 +776,33 @@
     );
   }
 
+  async function bisectNode(nodeId) {
+    const out = $("bisect-result");
+    const button = $("node-bisect");
+    if (button) button.disabled = true;
+    if (out) out.textContent = "searching…";
+    try {
+      const result = await api("/api/bisect", {
+        method: "POST",
+        body: JSON.stringify({
+          mode: "graph",
+          target: { kind: "node", id: nodeId },
+        }),
+      });
+      const first = result.first_true;
+      const message = first
+        ? `first present at v${first.version} (${first.snapshot_id})`
+        : "not present in the retained chain";
+      if (out) out.textContent = message;
+      setLog(`bisect ${nodeId}: ${message}`, first ? "good" : "muted");
+    } catch (error) {
+      if (out) out.textContent = `error: ${error.message}`;
+      setLog(`bisect failed: ${error.message}`, "error");
+    } finally {
+      if (button) button.disabled = false;
+    }
+  }
+
   function renderNodeDetails() {
     const root = $("node-details");
     const neighborRoot = $("neighbors");
@@ -798,12 +825,17 @@
       </div>
       <div class="node-sub">${esc(node.kind)} · ${esc(node.id)}</div>
       ${deltaTag(node.id) ? `<div class="pill warn delta-badge">Δ ${esc(deltaTag(node.id))} in latest scan</div>` : ""}
+      <div class="node-bisect">
+        <button class="ghost" id="node-bisect">Bisect presence</button>
+        <span id="bisect-result" class="muted"></span>
+      </div>
       <div class="feature-table">
         ${featureKeys.map((key) => `
           <div class="feature"><span class="k">${esc(key)}</span><span class="v">${esc(pretty(node.features[key]))}</span></div>
         `).join("")}
       </div>
     `;
+    $("node-bisect")?.addEventListener("click", () => bisectNode(node.id));
 
     const neighbors = [];
     for (const edge of state.edges) {
